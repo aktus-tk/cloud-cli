@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
 set -e
 
+# ログインツールは必ず C.UTF-8 ロケールで実行する
+export LC_ALL=C.UTF-8
+
 usage() {
   cat <<EOF
 usage: awst login
