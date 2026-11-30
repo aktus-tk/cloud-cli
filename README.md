@@ -119,7 +119,7 @@ export PATH="$HOME/.local/bin:$PATH"
 
 - **Read-only** 操作と**通常の変更**操作は、ネイティブ CLI を直接実行する
 - **破壊的・高リスク**な操作は実行せず、**実行予定コマンドのみ表示（実行しない）**
-- **`--debug`** では操作を実行せず、実行予定コマンドのみ表示する
+- **`--debug`** では操作を実行せず、実行予定コマンドのみ表示する（SQL 実行系はそのまま貼り付けて実行できる curl + heredoc 形式。トークンは `${CLOUDFLARE_API_TOKEN}` 参照のまま）
 - 分類の詳細（データ損失、不可逆性、秘密情報の露出など）は [AGENTS.md](AGENTS.md) を参照
 
 ## 使い方
@@ -142,6 +142,7 @@ awst open .                        # デフォルトコンソール（要 AWS_PR
 awst open s3                       # S3 コンソール
 awst open acm --region us-east-1   # ACM コンソール（リージョン指定）
 awst open s3 --print-url           # ブラウザを開かずログイン URL を stdout に出力
+awst open alb --print-url           # granted 未対応の別名（alb/elb）は EC2 Load Balancers 画面へマップ
 awst open --servicemap             # 利用可能なサービス一覧
 ```
 
@@ -637,11 +638,17 @@ API 取得失敗時は [公式ドキュメントのカテゴリ ID 表](https://
 表示はポリシー単位の複数行形式で、Scope（identity 条件が空なら All users）、
 Security Categories（ID + 名称）、Traffic、Filters、ID を含む。
 
-
 `cft gateway logs` は旧互換コマンド（GraphQL 集計。新体系は `cft analytics gateway` /
 `cft logs gateway`）。`cft gateway sessions` は `cft logs sessions` に委譲し、
 `cft gateway tls-errors` は TLS 関連の切断理由（接続切断理由に TLS を含む:
 CLIENT_TLS_ERROR 等）のみに絞り込む。
+
+#### Zero Trust デバイス・ユーザー
+
+```bash
+cft device list                  # 登録デバイス一覧 (name, email, model, os, status)
+cft user list                    # Access ユーザー一覧 (name, email, status)
+```
 
 #### Log Explorer (`cft logs`)
 
@@ -700,13 +707,6 @@ cft analytics gateway http --action block --hours 48 --limit 100
 (SQL `resolverdecision` 文字列) を優先する。API token に Account Analytics Read
 権限が必要 (Log Explorer 契約は不要)。
 
-#### Zero Trust デバイス・ユーザー
-
-```bash
-cft device list                  # 登録デバイス一覧 (name, email, model, os, status)
-cft user list                    # Access ユーザー一覧 (name, email, status)
-```
-
 #### その他
 
 ```bash
@@ -735,7 +735,7 @@ cloud-cli/
 │   └── commands/     # cam, cvm, vpc, teo, cdn, ssl, lb
 └── cf-cli/
     ├── bin/cft
-    ├── commands/     # tunnel, route, gateway, device, user
+    ├── commands/     # tunnel, route, gateway, logs, analytics, device, user
     └── tests/        # fixture テスト (run_tests.sh)
 ```
 

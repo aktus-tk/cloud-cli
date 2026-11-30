@@ -236,13 +236,25 @@ le_append_filters() {
   done
 }
 
-# le_debug_sql <dataset> <sql> : --debug 時は実行予定 API 呼び出しのみ表示して
-# 終了する (dry-run)。ネイティブ CLI / API は実行しない。トップレベルで呼ぶこと。
+# le_debug_sql <dataset> <sql> : --debug 時はそのまま貼り付けて実行できる
+# curl コマンド (heredoc 付き) を表示して終了する (dry-run)。
+# ネイティブ CLI / API は実行しない。トップレベルで呼ぶこと。
+# トークンは値を表示せず ${CLOUDFLARE_API_TOKEN} 参照のまま出力する。
 le_debug_sql() {
+  if [[ "${CLOUD_CLI_DEBUG:-0}" != "1" ]]; then
+    return 0
+  fi
   local acct
   acct="$(cf_account_id)" || exit 1
   [[ -n "$acct" ]] || { echo "could not resolve account id (set CLOUDFLARE_ACCOUNT_ID)" >&2; exit 1; }
-  cf_debug_exit "POST /accounts/$acct/logs/explorer/query/sql (dataset: $1) ${2//\'/\'\\\'\'}"
+  cat <<EOF
+curl -sS -H "Authorization: Bearer \${CLOUDFLARE_API_TOKEN}" \\
+  -H "Content-Type: text/plain" --data-binary @- \\
+  "$(cf_api_base)/accounts/$acct/logs/explorer/query/sql" <<'SQL'
+$2
+SQL
+EOF
+  exit 0
 }
 
 # le_sql_query <dataset> <sql> : Log Explorer SQL API を実行し rows (JSON 配列) を stdout へ。
