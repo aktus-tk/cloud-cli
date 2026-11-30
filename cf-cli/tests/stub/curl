@@ -2,12 +2,83 @@
 # cft テスト用の curl stub。実 API を呼ばず fixture JSON を返す。
 url="${@: -1}"
 
+# --data-binary 引数からリクエストボディ (SQL) を取り出す
+body=""
+prev=""
+for a in "$@"; do
+  if [[ "$prev" == "--data-binary" ]]; then body="$a"; fi
+  prev="$a"
+done
+
 case "$url" in
   */accounts)
     printf '{"result": [{"id": "acct-1", "name": "test-account"}], "success": true}'
     ;;
   *access/logs/access_requests*)
     cat "$(dirname "$0")/../fixtures/access_requests.json"
+    ;;
+  */gateway/categories)
+    case "${CFT_TEST_CATEGORIES:-}" in
+      fail)
+        printf '{"success": false, "errors": [{"code": 10000, "message": "stub: categories failure"}]}' >&2
+        exit 1
+        ;;
+      nosub)
+        jq '{result: ([.result[] | del(.subcategories)]), success: true}' \
+          < "$(dirname "$0")/../fixtures/gateway_categories.json"
+        ;;
+      *)
+        cat "$(dirname "$0")/../fixtures/gateway_categories.json"
+        ;;
+    esac
+    ;;
+  */graphql)
+    cat "$(dirname "$0")/../fixtures/graphql_gateway.json"
+    ;;
+  */logs/explorer/datasets/available)
+    cat "$(dirname "$0")/../fixtures/logs_explorer_available.json"
+    ;;
+  */logs/explorer/datasets)
+    cat "$(dirname "$0")/../fixtures/logs_explorer_datasets.json"
+    ;;
+  */logs/explorer/query/sql)
+    sql="$(cat "${body#@}" 2>/dev/null || true)"
+    case "$sql" in
+      *zero_trust_network_sessions*)
+        case "$sql" in
+          *"GROUP BY devicename"*)
+            cat "$(dirname "$0")/../fixtures/sessions_summary_rows.json"
+            ;;
+          *"LIKE '%TLS%'"*)
+            cat "$(dirname "$0")/../fixtures/network_sessions_tls.json"
+            ;;
+          *)
+            cat "$(dirname "$0")/../fixtures/network_sessions.json"
+            ;;
+        esac
+        ;;
+      *gateway_dns*)
+        cat "$(dirname "$0")/../fixtures/gateway_dns_rows.json"
+        ;;
+      *access_requests*)
+        cat "$(dirname "$0")/../fixtures/access_requests_rows.json"
+        ;;
+      *device_posture_results*)
+        cat "$(dirname "$0")/../fixtures/device_posture_rows.json"
+        ;;
+      *warp_toggle_changes*)
+        cat "$(dirname "$0")/../fixtures/warp_toggle_rows.json"
+        ;;
+      *dex_device_state_events*)
+        cat "$(dirname "$0")/../fixtures/dex_device_rows.json"
+        ;;
+      *audit_logs*)
+        cat "$(dirname "$0")/../fixtures/audit_rows.json"
+        ;;
+      *)
+        cat "$(dirname "$0")/../fixtures/logs_explorer_rows.json"
+        ;;
+    esac
     ;;
   *)
     printf '{"success": false, "errors": [{"code": 7003, "message": "stub curl: unknown url: %s"}]}' "$url" >&2

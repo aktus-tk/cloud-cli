@@ -31,5 +31,31 @@
     "filters": [
       "network"
     ]
+  },
+  {
+    "id": "rule-4",
+    "name": "block-security-cats",
+    "action": "block",
+    "enabled": true,
+    "precedence": 4,
+    "traffic": "any(dns.security_category[*] in {117 131 999})",
+    "identity": {
+      "email": "admin@example.com"
+    },
+    "filters": [
+      "dns"
+    ]
+  },
+  {
+    "id": "2f1253d2-8a81-498c-92ec-045686cb256d",
+    "name": "Block security threats",
+    "action": "block",
+    "enabled": true,
+    "precedence": 100,
+    "traffic": "any(dns.security_category[*] in {117 131 80 175 176 178 83 151 153 187 188 191})",
+    "identity": null,
+    "filters": [
+      "dns"
+    ]
   }
 ]

@@ -1,0 +1,15 @@
+{
+  "result": [
+    {
+      "createdat": "2026-11-27T09:00:00Z",
+      "email": "user@example.com",
+      "appdomain": "redmine.example.com",
+      "action": "login",
+      "allowed": true,
+      "country": "JP",
+      "ipaddress": "198.51.100.7",
+      "rayid": "ray-1"
+    }
+  ],
+  "success": true
+}

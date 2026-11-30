@@ -1,0 +1,14 @@
+{
+  "result": [
+    {
+      "timestamp": "2026-11-27T08:00:00Z",
+      "email": "user@example.com",
+      "devicename": "macbook-pro",
+      "posturecheckname": "disk-encryption",
+      "posturechecktype": "serialnumber",
+      "postureevaluatedresult": "pass",
+      "osversion": "macOS 15"
+    }
+  ],
+  "success": true
+}

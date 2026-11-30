@@ -1,0 +1,35 @@
+{
+  "data": {
+    "viewer": {
+      "accounts": [
+        {
+          "gatewayL7RequestsAdaptiveGroups": [
+            {
+              "count": 1,
+              "dimensions": {
+                "datetime": "2026-11-27T06:07:46Z",
+                "email": "user@example.com",
+                "action": "block",
+                "httpHost": "grok.com",
+                "httpStatusCode": 403,
+                "url": "https://grok.com/api"
+              }
+            },
+            {
+              "count": 1,
+              "dimensions": {
+                "datetime": "2026-11-27T06:00:00Z",
+                "email": "user@example.com",
+                "action": "allow",
+                "httpHost": "api2.cursor.sh",
+                "httpStatusCode": 200,
+                "url": "https://api2.cursor.sh/v1"
+              }
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "errors": null
+}

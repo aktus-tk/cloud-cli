@@ -1,0 +1,520 @@
+#!/usr/bin/env bash
+set -e
+
+source "$(dirname "$(readlink -f "$0")")/_lib/cf.sh"
+source "$(dirname "$(readlink -f "$0")")/_lib/log_explorer.sh"
+
+# Log Explorer (SQL API) によるログ照会。読み取り専用。
+# - 設定管理 (rules / apps / devices / users) は従来コマンド (gateway list 等) を使う
+# - GraphQL の集計系は cft analytics を使う
+
+# ---------------------------------------------------------------------------
+# view 定義: le_view_spec <dataset> で LE_COLS_DEFAULT / LE_COLS_DETAIL を設定する
+# (spec はカンマ区切り "Label:field"。ラベルに空白可、カンマとコロンは不可)
+# ---------------------------------------------------------------------------
+
+le_view_spec() {
+  case "$1" in
+    zero_trust_network_sessions)
+      LE_COLS_DEFAULT="Time:sessionstarttime,User:email,Device:devicename,SNI:sni,Origin IP:originip,CloseReason:connectionclosereason,Client TLS:clienttlsversion,Origin TLS:origintlsversion,Origin Cert:origintlscertificatevalidationresult,POP:ingresscoloname"
+      LE_COLS_DETAIL="$LE_COLS_DEFAULT,Protocol:protocol,Src Name:sourcename,Src IP:sourceip,Src Port:sourceport,Origin Port:originport,Client Cipher:clienttlscipher,Client TCP ms:clienttcphandshakedurationms,Client TLS ms:clienttlshandshakedurationms,Origin Cipher:origintlscipher,Origin TLS ms:origintlshandshakedurationms,Cert Issuer:origintlscertificateissuer,Egress IP:egressip,Egress POP:egresscoloname,Egress Rule:egressrulename,Bytes Sent:bytessent,Bytes Recv:bytesreceived,Onramp:onramptype,Offramp:offramp,Session ID:sessionid"
+      ;;
+    gateway_dns)
+      LE_COLS_DEFAULT="Time:datetime,User:email,Device:devicename,App:applicationname,Query:queryname,Decision:resolverdecision,RCode:rcode,Policy:resolverpolicyname,IPs:resolvedips"
+      LE_COLS_DETAIL="$LE_COLS_DEFAULT,Type:querytype,Type Name:querytypename,Proto:protocol,Src IP:srcip,Src Port:srcport,Dst IP:dstip,Dst Port:dstport,Colo:colocode,Duration ms:responsetimems,Categories:matchedcategorynames,Initial IPs:initialresolvedips,CNAMEs:cnames"
+      ;;
+    gateway_http)
+      LE_COLS_DEFAULT="Time:datetime,User:email,Device:devicename,Action:action,Host:httphost,URL:url,Status:httpstatuscode,Method:httpmethod,Policy:policyname,App:applicationnames"
+      LE_COLS_DETAIL="$LE_COLS_DEFAULT,Src IP:sourceip,Src Port:sourceport,Dst IP:destinationip,Dst Port:destinationport,HTTP Ver:httpversion,UA:useragent,Referer:referer,Categories:categorynames,Blocked File:blockedfilename,Blocked Size:blockedfilesize,Session ID:sessionid,Request ID:requestid,Onramp:onramp,Offramp:offramp,VNet:virtualnetworkname"
+      ;;
+    gateway_network)
+      LE_COLS_DEFAULT="Time:datetime,User:email,Device:devicename,Action:action,SNI:sni,Dst IP:destinationip,Dst Port:destinationport,Protocol:transport,Policy:policyname,App:applicationnames"
+      LE_COLS_DETAIL="$LE_COLS_DEFAULT,Src IP:sourceip,Src Port:sourceport,Detected:detectedprotocol,Override IP:overrideip,Override Port:overrideport,Session ID:sessionid,Onramp:onramp,Offramp:offramp,VNet:virtualnetworkname"
+      ;;
+    access_requests)
+      LE_COLS_DEFAULT="Time:createdat,User:email,App:appdomain,Action:action,Allowed:allowed,Country:country,IP:ipaddress"
+      LE_COLS_DETAIL="$LE_COLS_DEFAULT,Ray ID:rayid,App UUID:appuuid,Purpose:purposejustificationresponse,Approvers:temporaryaccessapprovers,Duration:temporaryaccessduration"
+      ;;
+    device_posture_results)
+      LE_COLS_DEFAULT="Time:timestamp,User:email,Device:devicename,Check:posturecheckname,Type:posturechecktype,Result:postureevaluatedresult,OS:osversion"
+      LE_COLS_DETAIL="$LE_COLS_DEFAULT,Model:devicemodel,Manufacturer:devicemanufacturer,Serial:deviceserialnumber,Client:clientversion,Gateway Policies:gatewaypolicies,Apps:accessapps,Reg ID:registrationid,Expected:postureexpectedjson,Received:posturereceivedjson"
+      ;;
+    warp_toggle_changes)
+      LE_COLS_DEFAULT="Time:timestamp,User:useremail,Hostname:hostname,Toggled:toggled,Device:deviceregistrationid"
+      LE_COLS_DETAIL="$LE_COLS_DEFAULT,Device ID:deviceid,Serial:serialnumber,Account:accountname"
+      ;;
+    warp_config_changes)
+      LE_COLS_DEFAULT="Time:timestamp,User:useremail,Hostname:hostname,From:confignamefrom,To:confignameto"
+      LE_COLS_DETAIL="$LE_COLS_DEFAULT,Account From:accountnamefrom,Account To:accountnameto,Device:deviceregistrationid,Serial:serialnumber"
+      ;;
+    dex_device_state_events)
+      LE_COLS_DEFAULT="Time:timestamp,Platform:clientplatform,Status:status,Version:clientversion,Battery %:batterypercentage,CPU %:cpupercentage,Disk %:diskusagepercentage,Connection:connectiontype"
+      LE_COLS_DETAIL="$LE_COLS_DEFAULT,Device Reg:deviceregistrationid,IPv4:deviceipv4address,Always On:alwayson,Firewall:firewallenabled,App Firewall:appfirewallenabled,SSID:networkssid,WiFi dBm:wifistrengthdbm,Down bps:networkreceivedbps,Up bps:networksentbps,Handshake ms:handshakelatencyms,WARP Colo:warpcolocode,Tunnel:tunneltype,ISP Country:ispipv4countryiso"
+      ;;
+    dex_application_tests)
+      LE_COLS_DEFAULT="Time:timestamp,Platform:clientplatform,URL:httpurl,Status:httpstatuscode,Type:testtype,Colo:colocode,Error:httperrormessage"
+      LE_COLS_DETAIL="$LE_COLS_DEFAULT,User:useremail,Test ID:testid,Context:executioncontext,Client IP:httpclientipaddress,Server IP:httpserveripaddress,Method:httpmethod,Body Bytes:httpresponsebodybytes,DNS ms:httpdomainlookupendms,Connect ms:httpconnectendms,Secure ms:httpsecureconnectionstartms,Resp Start ms:httpresponsestartms,Resp End ms:httpresponseendms"
+      ;;
+    audit_logs_v2)
+      LE_COLS_DEFAULT="Time:actiontimestamp,Actor:actoremail,Actor Type:actortype,Action:actiontype,Result:actionresult,Product:resourceproduct,Resource:resourcevalue,IP:actoripaddress"
+      LE_COLS_DETAIL="$LE_COLS_DEFAULT,Account:accountname,Resource Type:resourcetype,Resource ID:resourceid,Scope:resourcescope,Zone:zonename,Context:actorcontext,Description:actiondescription,Log ID:auditlogid"
+      ;;
+    audit_logs)
+      LE_COLS_DEFAULT="Time:when,Actor:actoremail,Actor Type:actortype,Action:actiontype,Result:actionresult,Resource Type:resourcetype,Resource ID:resourceid,IP:actorip"
+      LE_COLS_DETAIL="$LE_COLS_DEFAULT,Interface:interface,Owner:ownerid,New Value:newvalue,Old Value:oldvalue"
+      ;;
+    *)
+      return 1
+      ;;
+  esac
+}
+
+# ---------------------------------------------------------------------------
+# 実行ヘルパー
+# ---------------------------------------------------------------------------
+
+# le_parse_view_opts <dataset> <user_field|-> <device_field|-> <opt:field...>
+#   共通オプション + --user / --device / 追加専用オプション (opt:field ペア) を解析する。
+#   非対応オプション / 未知フィールドは明示エラーする。
+#   例: le_parse_view_opts gateway_http email devicename host:httphost action:action
+le_parse_view_opts() {
+  local ds=$1 user_f=$2 device_f=$3
+  shift 3
+  local -a pairs=()
+  if declare -p LE_OPT_PAIRS >/dev/null 2>&1; then pairs=("${LE_OPT_PAIRS[@]}"); fi
+  LE_WHERE_EXTRA=()
+  local -a rest=()
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --hours|--limit|--min-error-rate)
+        [[ $# -ge 2 ]] || { echo "$1 requires a value" >&2; return 1; }
+        rest+=("$1" "$2"); shift 2 ;;
+      --json|--csv|--detail|--summary)
+        rest+=("$1"); shift ;;
+      --filter)
+        [[ $# -ge 2 ]] || { echo "--filter requires FIELD=VALUE" >&2; return 1; }
+        rest+=("--filter" "$2"); shift 2 ;;
+      --user)
+        if [[ "$user_f" == "-" ]]; then
+          echo "dataset '$ds' has no user field; --user is not supported (use --filter FIELD=VALUE)" >&2
+          return 1
+        fi
+        [[ $# -ge 2 ]] || { echo "--user requires a value" >&2; return 1; }
+        le_require_field "$ds" "$user_f" "--user" || return 1
+        LE_WHERE_EXTRA+=("$user_f = '$(le_sql_quote "$2")'"); shift 2 ;;
+      --device)
+        if [[ "$device_f" == "-" ]]; then
+          echo "dataset '$ds' has no device field; --device is not supported (use --filter FIELD=VALUE)" >&2
+          return 1
+        fi
+        [[ $# -ge 2 ]] || { echo "--device requires a value" >&2; return 1; }
+        le_require_field "$ds" "$device_f" "--device" || return 1
+        LE_WHERE_EXTRA+=("$device_f = '$(le_sql_quote "$2")'"); shift 2 ;;
+      -*)
+        local opt="${1#--}" match=""
+        local p
+        for p in "${pairs[@]}"; do
+          if [[ "${p%%:*}" == "$opt" ]]; then match="${p#*:}"; break; fi
+        done
+        if [[ -z "$match" ]]; then
+          echo "unknown option: $1" >&2
+          return 1
+        fi
+        [[ $# -ge 2 ]] || { echo "$1 requires a value" >&2; return 1; }
+        le_require_field "$ds" "$match" "$1" || return 1
+        LE_WHERE_EXTRA+=("$match = '$(le_sql_quote "$2")'"); shift 2 ;;
+      *)
+        echo "unexpected argument: $1" >&2
+        return 1 ;;
+    esac
+  done
+  if [[ ${#rest[@]} -gt 0 ]]; then
+    le_parse_common_opts "${rest[@]}"
+  else
+    LE_HOURS=24 LE_LIMIT=50 LE_JSON=0 LE_CSV=0 LE_DETAIL=0 LE_SUMMARY=0
+    LE_MIN_ERROR_RATE="" LE_FILTERS=() LE_ARGS=()
+  fi
+}
+
+# le_run_view <dataset> [time_field] : SQL を組み立てて実行し、view 定義で出力する。
+# 前提: le_parse_common_opts 済み (LE_HOURS/LE_LIMIT/LE_FILTERS/LE_JSON/LE_CSV/LE_DETAIL)。
+le_run_view() {
+  local ds=$1 tf="${2:-}" since sql rows cond
+  le_check_dataset "$ds" || return 1
+  LE_DS="$ds"
+  le_view_spec "$ds" || { echo "no view defined for dataset: $ds" >&2; return 1; }
+  if [[ -n "$tf" ]]; then
+    le_require_field "$ds" "$tf" "time filter" || return 1
+  else
+    tf="$(le_time_field "$ds")" || { echo "no timestamp field known for dataset: $ds" >&2; return 1; }
+  fi
+  since="$(cf_iso_hours_ago "$LE_HOURS")"
+  sql="SELECT * FROM $ds WHERE $tf >= '$(le_sql_quote "$since")'"
+  for cond in "${LE_WHERE_EXTRA[@]:-}"; do
+    [[ -n "$cond" ]] && sql+=" AND $cond"
+  done
+  le_append_filters sql "$ds" || return 1
+  sql+=" ORDER BY $tf DESC LIMIT $LE_LIMIT"
+  le_debug_sql "$ds" "$sql"
+  rows="$(le_sql_query "$ds" "$sql")" || return 1
+  if [[ "$(le_row_count "$rows")" -eq 0 ]]; then
+    if [[ "$LE_JSON" -eq 1 || "$LE_CSV" -eq 1 ]]; then
+      le_output_rows "$rows"
+    else
+      le_no_rows_hint
+    fi
+    return 0
+  fi
+  le_output_rows "$rows"
+}
+
+# ---------------------------------------------------------------------------
+# sessions のサマリ集計。SQL GROUP BY によるサーバ側集計 (母数を落とさない)。
+# LIKE / CASE WHEN / sum / min / max は Log Explorer SQL API で実測確認済み。
+# ---------------------------------------------------------------------------
+
+le_sessions_summary() {
+  local ds=zero_trust_network_sessions tf=sessionstarttime sql rows count since
+  since="$(cf_iso_hours_ago "$LE_HOURS")"
+  sql="SELECT devicename, sni, count(*) AS total_sessions,
+       sum(CASE WHEN connectionclosereason LIKE '%TLS%' THEN 1 ELSE 0 END) AS tls_errors,
+       min(sessionstarttime) AS first, max(sessionstarttime) AS last
+       FROM $ds WHERE $tf >= '$(le_sql_quote "$since")'"
+  local cond
+  for cond in "${LE_WHERE_EXTRA[@]:-}"; do
+    [[ -n "$cond" ]] && sql+=" AND $cond"
+  done
+  le_append_filters sql "$ds" || return 1
+  sql+=" GROUP BY devicename, sni"
+  le_debug_sql "$ds" "$sql"
+  rows="$(le_sql_query "$ds" "$sql")" || return 1
+  count="$(le_row_count "$rows")"
+  if [[ "$count" -eq 0 ]]; then
+    echo "no sessions in the last ${LE_HOURS}h (query succeeded; 0 records)" >&2
+    return 0
+  fi
+  if [[ "$LE_JSON" -eq 1 ]]; then
+    printf '%s\n' "$rows" | jq '
+      map(.total_sessions = (.total_sessions | tonumber)
+          | .tls_errors = (.tls_errors | tonumber)
+          | .error_rate_pct = ((.tls_errors * 1000 / .total_sessions | round) / 10))
+      | sort_by(-.tls_errors, -.total_sessions)
+      | (if $min_rate == "" then . else map(select(.error_rate_pct >= ($min_rate | tonumber))) end)' \
+      --arg min_rate "${LE_MIN_ERROR_RATE:-}"
+    return 0
+  fi
+  echo -e "Device\tSNI\tTotal\tTLSErrors\tErrorRate%\tFirst\tLast"
+  printf '%s\n' "$rows" | jq -r '
+    map(.total_sessions = (.total_sessions | tonumber)
+        | .tls_errors = (.tls_errors | tonumber)
+        | .error_rate_pct = ((.tls_errors * 1000 / .total_sessions | round) / 10))
+    | (if $min_rate == "" then . else map(select(.error_rate_pct >= ($min_rate | tonumber))) end)
+    | sort_by(-.tls_errors, -.total_sessions)
+    | .[]
+    | [.devicename, .sni, (.total_sessions | tostring), (.tls_errors | tostring),
+       (.error_rate_pct | tostring), (.first // ""), (.last // "")] | @tsv' \
+    --arg min_rate "${LE_MIN_ERROR_RATE:-}" | cf_table
+  echo "(TLS errors = close reason containing 'TLS'; SQL GROUP BY によるサーバ側集計。母数はエラー絞り込み前の全セッション)" >&2
+}
+
+# ---------------------------------------------------------------------------
+# sessions --tls-errors (切断理由に TLS を含むセッション)。SQL 側で
+# LIMIT 前に LIKE '%TLS%' で絞り込む (LIKE の対応は実測確認済み)
+# ---------------------------------------------------------------------------
+
+le_sessions_tls_errors() {
+  LE_WHERE_EXTRA+=("connectionclosereason LIKE '%TLS%'")
+  le_run_view zero_trust_network_sessions sessionstarttime
+}
+
+# ---------------------------------------------------------------------------
+# datasets サブコマンド
+# ---------------------------------------------------------------------------
+
+le_datasets_list() {
+  cf_debug_exit "GET /accounts/{id}/logs/explorer/datasets"
+  local json
+  json="$(le_configured_json)" || { echo "could not fetch configured datasets" >&2; return 1; }
+  if [[ "$LE_JSON" -eq 1 ]]; then
+    jq -c '.result // []' <<<"$json"
+    return 0
+  fi
+  echo -e "Dataset\tDatasetID\tEnabled\tDeletionProtection\tUpdated"
+  jq -r '(.result // [])[] | [.dataset, (.dataset_id // ""), ((.enabled // false) | tostring),
+    ((.deletion_protection // false) | tostring), (.updated_at // "")] | @tsv' <<<"$json" | cf_table
+}
+
+le_datasets_available() {
+  cf_debug_exit "GET /accounts/{id}/logs/explorer/datasets/available"
+  local avail conf
+  avail="$(le_available_json)" || { echo "could not fetch available datasets" >&2; return 1; }
+  conf="$(le_configured_json 2>/dev/null || echo '{"result":[]}')"
+  local unsup_json
+  unsup_json="$(printf '%s\n' $LE_UNSUPPORTED_DATASETS | jq -R . | jq -s .)"
+  if [[ "$LE_JSON" -eq 1 ]]; then
+    jq -n --argjson a "$avail" --argjson c "$conf" '
+      [ ($a.result // [])[] | . as $d
+        | { dataset: $d.dataset,
+            timestamp_field: $d.timestamp_field,
+            fields: ($d.schema.properties | keys | length),
+            configured: ([($c.result // [])[] | select(.dataset == $d.dataset)] | length > 0) } ]'
+    return 0
+  fi
+  echo -e "Dataset\tTimeField\tFields\tState"
+  jq -rn --argjson a "$avail" --argjson c "$conf" --argjson unsup "$unsup_json" '
+    [ ($c.result // [])[] | .dataset ] as $cfg
+    | [ ($a.result // [])[] | . as $d
+        | [ $d.dataset, ($d.timestamp_field // ""), (($d.schema.properties | keys | length) | tostring),
+            (if ($cfg | index($d.dataset)) then "configured"
+             elif ($unsup | index($d.dataset)) then "unsupported"
+             else "not_enabled" end) ] | @tsv ] | .[]' | cf_table
+}
+
+le_datasets_show() {
+  local ds="${LE_ARGS[0]:-}"
+  [[ -n "$ds" ]] || { echo "usage: cft logs datasets show DATASET" >&2; return 1; }
+  local conf avail
+  conf="$(le_configured_json 2>/dev/null || echo '{"result":[]}')"
+  avail="$(le_available_json 2>/dev/null || echo '{"result":[]}')"
+  local row_conf row_avail
+  row_conf="$(jq -c --arg d "$ds" '[(.result // [])[] | select(.dataset == $d)][0] // empty' <<<"$conf")"
+  row_avail="$(jq -c --arg d "$ds" '[(.result // [])[] | select(.dataset == $d)][0] // empty' <<<"$avail")"
+  if [[ -z "$row_conf" && -z "$row_avail" ]]; then
+    echo "unknown dataset: $ds (see: cft logs datasets available)" >&2
+    return 1
+  fi
+  if [[ -n "$row_conf" ]]; then
+    echo "Dataset:            $ds"
+    echo "State:              configured"
+    echo "Dataset ID:         $(jq -r '.dataset_id // ""' <<<"$row_conf")"
+    echo "Enabled:            $(jq -r '.enabled // false' <<<"$row_conf")"
+    echo "DeletionProtection: $(jq -r '.deletion_protection // false' <<<"$row_conf")"
+    echo "ObjectType:         $(jq -r '.object_type // ""' <<<"$row_conf")"
+    echo "CreatedAt:          $(jq -r '.created_at // ""' <<<"$row_conf")"
+    echo "UpdatedAt:          $(jq -r '.updated_at // ""' <<<"$row_conf")"
+  else
+    echo "Dataset:            $ds"
+    echo "State:              $(le_dataset_state "$ds")"
+    if [[ "$(le_dataset_state "$ds")" == "unsupported" ]]; then
+      echo "Note:               API returns 400 unsupported dataset (not entitled; see log_explorer.tf)"
+    fi
+  fi
+  if [[ -n "$row_avail" ]]; then
+    echo "TimeField:          $(jq -r '.timestamp_field // ""' <<<"$row_avail")"
+    echo "Fields:             $(jq -r '.schema.properties | keys | length' <<<"$row_avail")"
+  fi
+}
+
+le_datasets_fields() {
+  local ds="${LE_ARGS[0]:-}"
+  [[ -n "$ds" ]] || { echo "usage: cft logs fields DATASET" >&2; return 1; }
+  local avail row
+  avail="$(le_available_json)" || { echo "could not fetch available datasets" >&2; return 1; }
+  row="$(jq -c --arg d "$ds" '[(.result // [])[] | select(.dataset == $d)][0] // empty' <<<"$avail")"
+  if [[ -z "$row" ]]; then
+    echo "unknown dataset: $ds" >&2
+    return 1
+  fi
+  if [[ "$LE_JSON" -eq 1 ]]; then
+    printf '%s\n' "$row"
+    return 0
+  fi
+  echo "# Log Explorer の実フィールド (available API の schema)。Logpush のフィールド定義とは異なる場合がある" >&2
+  jq -r '.schema.properties | to_entries[]
+        | [.key, (.value.type // (if .value.items then "array" else "unknown" end))] | @tsv' \
+    <<<"$row" | sort | cf_table
+}
+
+# ---------------------------------------------------------------------------
+# usage
+# ---------------------------------------------------------------------------
+
+usage() {
+  cat <<'EOF'
+usage: cft logs <command> [<args>]
+
+Log Explorer (SQL API) によるログ照会（読み取り専用）。
+GraphQL の集計系は cft analytics を使う。
+
+commands:
+  datasets list              有効化済みデータセット一覧 (dataset_id / enabled 付き)
+  datasets available         利用可能データセット一覧 (設定済み / 利用可能 / 未対応 / 未有効化を区別)
+  datasets show DATASET      データセットの設定詳細 (dataset_id, enabled, 削除保護)
+  fields DATASET             Log Explorer の実フィールド一覧 (Logpush 仕様とは異なる場合あり)
+  query DATASET              有効化済みデータセットの汎用検索 (SELECT * 相当)
+                             対応: log_explorer.tf の 21 データセットすべて
+  gateway dns|http|network   Gateway 判定ログ (SQL。設定確認は cft gateway list)
+  sessions                   WARP ネットワークセッション (zero_trust_network_sessions)
+  access                     Access 認可リクエスト (access_requests)
+  device posture             デバイスポスチャ判定 (device_posture_results)
+  warp toggle|config         WARP 切替 / 設定変更イベント
+  dex device|application     DEX デバイス状態 / アプリテスト
+  audit                      監査ログ (audit_logs_v2 既定。--legacy で旧形式)
+
+common options (全コマンド共通):
+  --hours N        過去 N 時間 (既定 24)
+  --limit N        最大 N 件 (既定 50。--summary では無視)
+  --json           取得レコードの全フィールド (SELECT * 相当) を JSON で出力
+  --csv            表示列を CSV で出力
+  --detail         詳細列で表示
+  --filter F=V     指定フィールドで絞り込み (フィールドは cft logs fields で検証)
+  --debug          実行予定の API 呼び出しのみ表示（実行しない）
+
+sessions options:
+  --user EMAIL     ユーザー (email) で絞り込み
+  --device NAME    デバイス名 (devicename) で絞り込み
+  --sni NAME       SNI 完全一致
+  --close-reason R 切断理由 (CLIENT_TLS_ERROR / IDLE_TIMEOUT 等)
+  --tls-errors     切断理由に TLS を含むセッションのみ (CLIENT_TLS_ERROR 等)
+  --summary        端末 (devicename) x SNI 別の総セッション数 / TLS error 数 /
+                   エラー率 / 初回・最終時刻を SQL GROUP BY のサーバ側集計で算出。
+                   母数はエラー絞り込み前の全セッション (--limit は無視)
+
+notes:
+  - --user / --device は対応 dataset のみ (--device は dex 系では deviceregistrationid)。
+    非対応の場合はエラーで明示する
+  - API エラー (権限 / entitlement) と空結果 (0 件) は区別して表示する
+  - 監査ログの旧形式が必要な場合: cft logs audit --legacy (または cft logs query audit_logs)
+  - gateway_dns の resolverdecision は文字列 (例: allowedOnNoPolicyMatch /
+    allowedRule)。block 側の値は本アカウントでは未観測のため、
+    `cft logs query gateway_dns --filter resolverdecision=...` で実値を確認してから使う。
+    数値コード (2 / 5 等) は GraphQL (cft analytics gateway dns) の resolverDecision の
+    値で、SQL とは別表記
+  - 列定義の無い dataset を query した場合は JSON で出力する
+
+examples:
+  cft logs datasets available
+  cft logs fields zero_trust_network_sessions
+  cft logs sessions --tls-errors --summary --hours 168
+  cft logs sessions --sni api2.cursor.sh --detail
+  cft logs gateway http --action block --hours 48
+  cft logs gateway dns --filter resolverdecision=blockedOnNoPolicyMatch
+  cft logs query casb_findings --hours 720 --limit 10 --json
+  cft logs audit --legacy --hours 720
+EOF
+}
+
+# ---------------------------------------------------------------------------
+# dispatch
+# ---------------------------------------------------------------------------
+
+cmd="${1:-}"
+shift || true
+
+case "$cmd" in
+  datasets)
+    sub="${1:-list}"
+    shift || true
+    le_parse_common_opts "$@" || exit 1
+    case "$sub" in
+      list)      le_datasets_list ;;
+      available) le_datasets_available ;;
+      show)      le_datasets_show ;;
+      *)
+        echo "unknown datasets subcommand: $sub (list / available / show)" >&2
+        exit 1
+        ;;
+    esac
+    ;;
+  fields)
+    le_parse_common_opts "$@" || exit 1
+    le_datasets_fields
+    ;;
+  query)
+    le_parse_common_opts "$@" || exit 1
+    le_generic_query
+    ;;
+  gateway)
+    type="${1:-}"
+    shift || true
+    case "$type" in
+      dns)     ds=gateway_dns;  pairs=(query:queryname) ;;
+      http)    ds=gateway_http; pairs=(host:httphost action:action) ;;
+      network) ds=gateway_network; pairs=(sni:sni action:action) ;;
+      *)
+        echo "unknown gateway dataset: $type (dns / http / network)" >&2
+        exit 1
+        ;;
+    esac
+    LE_OPT_PAIRS=("${pairs[@]}"); le_parse_view_opts "$ds" email devicename "$@" || exit 1
+    le_run_view "$ds"
+    ;;
+  sessions)
+    tls=0
+    sargs=()
+    while [[ $# -gt 0 ]]; do
+      case "$1" in
+        --tls-errors) tls=1; shift ;;
+        *)            sargs+=("$1"); shift ;;
+      esac
+    done
+    LE_OPT_PAIRS=(sni:sni close-reason:connectionclosereason)
+    le_parse_view_opts zero_trust_network_sessions email devicename "${sargs[@]}" || exit 1
+    if [[ "$LE_SUMMARY" -eq 1 ]]; then
+      le_sessions_summary
+    elif [[ "$tls" -eq 1 ]]; then
+      le_sessions_tls_errors
+    else
+      le_run_view zero_trust_network_sessions sessionstarttime
+    fi
+    ;;
+  access)
+    LE_OPT_PAIRS=(); le_parse_view_opts access_requests email - "$@" || exit 1
+    le_run_view access_requests
+    ;;
+  device)
+    sub="${1:-}"
+    [[ "$sub" == "posture" ]] || { echo "usage: cft logs device posture" >&2; exit 1; }
+    shift || true
+    LE_OPT_PAIRS=(); le_parse_view_opts device_posture_results email devicename "$@" || exit 1
+    le_run_view device_posture_results
+    ;;
+  warp)
+    sub="${1:-}"
+    case "$sub" in
+      toggle) ds=warp_toggle_changes ;;
+      config) ds=warp_config_changes ;;
+      *)      echo "usage: cft logs warp toggle|config" >&2; exit 1 ;;
+    esac
+    shift || true
+    LE_OPT_PAIRS=(); le_parse_view_opts "$ds" useremail hostname "$@" || exit 1
+    le_run_view "$ds"
+    ;;
+  dex)
+    sub="${1:-}"
+    case "$sub" in
+      device)      ds=dex_device_state_events; user_f=- ;;
+      application) ds=dex_application_tests;  user_f=useremail ;;
+      *)           echo "usage: cft logs dex device|application" >&2; exit 1 ;;
+    esac
+    shift || true
+    LE_OPT_PAIRS=(); le_parse_view_opts "$ds" "$user_f" deviceregistrationid "$@" || exit 1
+    le_run_view "$ds"
+    ;;
+  audit)
+    legacy=0
+    rest=()
+    while [[ $# -gt 0 ]]; do
+      case "$1" in
+        --legacy) legacy=1; shift ;;
+        *)        rest+=("$1"); shift ;;
+      esac
+    done
+    if [[ "$legacy" -eq 1 ]]; then
+      echo "# 旧形式 (audit_logs)。新形式は audit_logs_v2 (既定)" >&2
+      LE_OPT_PAIRS=(); le_parse_view_opts audit_logs actoremail - "${rest[@]}" || exit 1
+      le_run_view audit_logs
+    else
+      LE_OPT_PAIRS=(); le_parse_view_opts audit_logs_v2 actoremail - "${rest[@]}" || exit 1
+      le_run_view audit_logs_v2
+    fi
+    ;;
+  help|-h|--help|"")
+    usage
+    ;;
+  *)
+    echo "unknown logs command: $cmd" >&2
+    usage >&2
+    exit 1
+    ;;
+esac

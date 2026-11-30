@@ -1,0 +1,15 @@
+{
+  "result": [
+    {
+      "actiontimestamp": "2026-11-27T05:00:00Z",
+      "actoremail": "user@example.com",
+      "actortype": "user",
+      "actiontype": "access_application_update",
+      "actionresult": "success",
+      "resourceproduct": "access",
+      "resourcevalue": "redmine",
+      "actoripaddress": "198.51.100.7"
+    }
+  ],
+  "success": true
+}

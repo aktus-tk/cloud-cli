@@ -626,7 +626,79 @@ cft route list                   # tunnel route 一覧 (network, tunnel_id, comm
 cft gateway list                 # Gateway rules 一覧 (precedence, name, action, enabled, traffic, filters, id)
 cft gateway list dns             # dns / http / network で絞り込み
 cft gateway list http --json
+cft gateway dns list             # dns ルール詳細一覧（security category 名称付き、identity 付き）
 ```
+
+`cft gateway dns list` は `dns.security_category` の数値 ID をカテゴリ名称付きで表示する。
+名称は `GET /accounts/{account_id}/gateway/categories`（Zero Trust Read 権限、
+CLOUDFLARE_API_TOKEN 使用）から取得し、`~/.cache/cft/`（`CFT_CACHE_DIR` で変更可）にキャッシュする。
+API 取得失敗時は [公式ドキュメントのカテゴリ ID 表](https://developers.cloudflare.com/cloudflare-one/traffic-controls/domain-categories/)
+由来の静的 fallback を使用し（API 値を優先してマージ）、辞書に無い ID は `Unknown` と表示する。
+表示はポリシー単位の複数行形式で、Scope（identity 条件が空なら All users）、
+Security Categories（ID + 名称）、Traffic、Filters、ID を含む。
+
+
+`cft gateway logs` は旧互換コマンド（GraphQL 集計。新体系は `cft analytics gateway` /
+`cft logs gateway`）。`cft gateway sessions` は `cft logs sessions` に委譲し、
+`cft gateway tls-errors` は TLS 関連の切断理由（接続切断理由に TLS を含む:
+CLIENT_TLS_ERROR 等）のみに絞り込む。
+
+#### Log Explorer (`cft logs`)
+
+Log Explorer (SQL API) によるログ照会。読み取り専用（設定変更は Terraform で管理）。
+
+```bash
+cft logs datasets list              # 有効化済みデータセット一覧 (dataset_id / enabled 付き)
+cft logs datasets available         # 利用可能データセット一覧 (設定済み / 利用可能 / 未対応 / 未有効化を区別)
+cft logs datasets show DATASET      # データセットの設定詳細
+cft logs fields DATASET             # Log Explorer の実フィールド一覧 (Logpush 仕様とは異なる場合あり)
+cft logs query DATASET              # 有効化済みデータセットの汎用検索 (SELECT * 相当)
+cft logs gateway dns|http|network   # Gateway 判定ログ (SQL)
+cft logs sessions                   # WARP ネットワークセッション (TLS error 切断理由の確認など)
+cft logs access                     # Access 認可リクエスト
+cft logs device posture             # デバイスポスチャ判定
+cft logs warp toggle|config         # WARP 切替 / 設定変更イベント
+cft logs dex device|application     # DEX デバイス状態 / アプリテスト
+cft logs audit                      # 監査ログ (audit_logs_v2 既定。--legacy で旧形式)
+```
+
+共通オプション: `--hours N` (既定 24) / `--limit N` (既定 50) / `--json` (SELECT * 相当の全フィールド) /
+`--csv` / `--detail` (詳細列) / `--filter FIELD=VALUE` / `--debug` (実行予定 API 呼び出しのみ表示)。
+
+`cft logs sessions` の専用オプション:
+
+```bash
+cft logs sessions --tls-errors                      # 切断理由に TLS を含むセッションのみ (CLIENT_TLS_ERROR 等)
+cft logs sessions --summary                         # 端末 x SNI 別の総セッション数 / TLS error 数 / 率 / 初回・最終時刻
+cft logs sessions --summary --min-error-rate 20     # エラー率 20% 以上のみ
+cft logs sessions --user EMAIL --device NAME --sni NAME --close-reason REASON
+```
+
+`--summary` は `--limit` を無視し、SQL GROUP BY によるサーバ側集計で算出する
+（エラー絞り込み前の全セッションが母数。取得件数上限の影響を受けない）。
+`--tls-errors` は SQL 側で `connectionclosereason LIKE '%TLS%'` により LIMIT 前に絞り込む。
+
+対象データセットの構成 (有効化 21 件 / entitlement 外 7 件) は
+RHEMS-Zero-Trust リポジトリの `log_explorer.tf` と `docs/observability.md` を参照。
+API token には `Logs Read` (+ Zero Trust PII / Audit Logs Viewer ロール) が必要。
+API エラー (権限 / entitlement) と空結果 (0 件) は区別して表示する。
+
+#### Analytics (`cft analytics`)
+
+GraphQL Analytics API による Gateway 判定ログの集計照会 (アダプティブグループ、count 付き)。
+生ログは `cft logs gateway ...` を使う。
+
+```bash
+cft analytics gateway http          # L7 HTTP リクエスト判定
+cft analytics gateway dns           # DNS リゾルバ判定 (Decision は数値コード)
+cft analytics gateway network       # L4 ネットワーク判定
+cft analytics gateway http --action block --hours 48 --limit 100
+```
+
+`dns` は resolverDecision を数値コードのまま表示する (block への対応は未検証のため
+`--action` での絞り込みは非対応)。block 判定は Log Explorer の実際の判定フィールド
+(SQL `resolverdecision` 文字列) を優先する。API token に Account Analytics Read
+権限が必要 (Log Explorer 契約は不要)。
 
 #### Zero Trust デバイス・ユーザー
 
@@ -640,6 +712,9 @@ cft user list                    # Access ユーザー一覧 (name, email, statu
 ```bash
 cft --debug tunnel list          # 実行予定の cf コマンドのみ表示（実行しない）
 cft raw tunnels list             # 公式 cf CLI にそのまま委譲
+cft api accounts/$ACCOUNT_ID/gateway/categories   # REST API を直接呼び出し（CLOUDFLARE_API_TOKEN 使用）
+cft api -X POST accounts/$ACCOUNT_ID/logs/explorer/query/sql \
+    --type text/plain --body @query.sql           # Logs Explorer SQL 照会
 ```
 
 ## プロジェクト構造

@@ -1,0 +1,26 @@
+{
+  "success": true,
+  "result": [
+    {
+      "id": 21,
+      "name": "Security threats",
+      "class": "free",
+      "subcategories": [
+        { "id": 68, "name": "Anonymizer", "class": "free" },
+        { "id": 80, "name": "Command and Control & Botnet", "class": "free" },
+        { "id": 83, "name": "Cryptomining", "class": "free" },
+        { "id": 117, "name": "Malware", "class": "free" },
+        { "id": 131, "name": "Phishing", "class": "free" },
+        { "id": 191, "name": "Scam", "class": "free" }
+      ]
+    },
+    {
+      "id": 6,
+      "name": "Education",
+      "class": "free",
+      "subcategories": [
+        { "id": 90, "name": "Education", "class": "free" }
+      ]
+    }
+  ]
+}

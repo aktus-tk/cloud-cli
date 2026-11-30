@@ -1,0 +1,7 @@
+{
+  "result": [
+    { "devicename": "macbook-pro", "sni": "api2.cursor.sh", "total_sessions": "2", "tls_errors": "2", "first": "2026-11-27T10:19:31Z", "last": "2026-11-27T10:19:34Z" },
+    { "devicename": "macbook-pro", "sni": "example.com", "total_sessions": "1", "tls_errors": "0", "first": "2026-11-27T10:18:00Z", "last": "2026-11-27T10:18:00Z" }
+  ],
+  "success": true
+}

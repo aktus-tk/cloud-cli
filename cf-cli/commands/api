@@ -1,0 +1,58 @@
+#!/usr/bin/env bash
+set -e
+
+source "$(dirname "$(readlink -f "$0")")/_lib/cf.sh"
+
+usage() {
+  cat <<'EOF'
+usage: cft api [-X METHOD] PATH [--body DATA|@file] [--type CONTENT_TYPE]
+
+Cloudflare REST API を直接呼び出す（cf CLI が公開していないエンドポイント用）。
+認証は CLOUDFLARE_API_TOKEN を使用する（cf auth プロファイルは使えない）。
+PATH は https://api.cloudflare.com/client/v4/ 以降のパス。
+
+options:
+  -X, --method METHOD    HTTP メソッド（既定 GET）
+  --body DATA|@file      リクエストボディ（@file でファイル指定）
+  --type CONTENT_TYPE    Content-Type（既定 application/json。
+                         Logs Explorer SQL 照会は text/plain）
+
+examples:
+  cft api accounts/$ACCOUNT_ID/gateway/categories
+  cft api accounts/$ACCOUNT_ID/logs/logpush/jobs?dataset=gateway_dns
+  cft api -X POST accounts/$ACCOUNT_ID/logs/explorer/query/sql \
+      --type text/plain --body @query.sql
+EOF
+}
+
+method="GET"
+body=""
+ctype="application/json"
+args=()
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    -X|--method) method="$2"; shift 2 ;;
+    --body) body="$2"; shift 2 ;;
+    --type) ctype="$2"; shift 2 ;;
+    -h|--help) usage; exit 0 ;;
+    *) args+=("$1"); shift ;;
+  esac
+done
+
+path="${args[0]:-}"
+if [[ -z "$path" ]]; then
+  usage
+  exit 1
+fi
+
+cf_require_token
+
+local_curl() { printf '%s' "${CLOUD_CLI_CURL:-curl}"; }
+
+curl_args=(-sS -H "Authorization: Bearer ${CLOUDFLARE_API_TOKEN}" -X "$method")
+if [[ -n "$body" ]]; then
+  curl_args+=(-H "Content-Type: $ctype" --data-binary "$body")
+fi
+curl_args+=("$(cf_api_base)/$path")
+
+"$(local_curl)" "${curl_args[@]}" | jq . 2>/dev/null || true

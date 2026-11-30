@@ -1,0 +1,16 @@
+{
+  "result": [
+    {
+      "timestamp": "2026-11-27T06:30:00Z",
+      "clientplatform": "darwin",
+      "status": "connected",
+      "clientversion": "2026.11.1",
+      "batterypercentage": 80,
+      "cpupercentage": 12,
+      "diskusagepercentage": 64,
+      "connectiontype": "wifi",
+      "deviceregistrationid": "reg-1"
+    }
+  ],
+  "success": true
+}

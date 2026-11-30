@@ -39,7 +39,15 @@ case "$*" in
     cat "$(dirname "$0")/../fixtures/access_applications.json"
     ;;
   "logs query"*)
-    cat "$(dirname "$0")/../fixtures/gateway_http_rows.json"
+    # SQL 本文で fixture を切替 (gateway logs / sessions)
+    case "$*" in
+      *zero_trust_network_sessions*)
+        cat "$(dirname "$0")/../fixtures/network_sessions.json"
+        ;;
+      *)
+        cat "$(dirname "$0")/../fixtures/gateway_http_rows.json"
+        ;;
+    esac
     ;;
   "zero-trust devices list")
     cat "$(dirname "$0")/../fixtures/devices_list.json"

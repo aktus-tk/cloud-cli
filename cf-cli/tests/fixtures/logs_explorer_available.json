@@ -1,0 +1,353 @@
+{
+  "result": [
+    {
+      "dataset": "gateway_dns",
+      "timestamp_field": "datetime",
+      "schema": {
+        "properties": {
+          "datetime": {
+            "type": "string"
+          },
+          "email": {
+            "type": "string"
+          },
+          "devicename": {
+            "type": "string"
+          },
+          "applicationname": {
+            "type": "string"
+          },
+          "queryname": {
+            "type": "string"
+          },
+          "resolverdecision": {
+            "type": "integer"
+          },
+          "rcode": {
+            "type": "string"
+          },
+          "resolverpolicyname": {
+            "type": "string"
+          },
+          "resolvedips": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      }
+    },
+    {
+      "dataset": "zero_trust_network_sessions",
+      "timestamp_field": "sessionendtime",
+      "schema": {
+        "properties": {
+          "sessionstarttime": {
+            "type": "string"
+          },
+          "sessionendtime": {
+            "type": "string"
+          },
+          "email": {
+            "type": "string"
+          },
+          "devicename": {
+            "type": "string"
+          },
+          "sni": {
+            "type": "string"
+          },
+          "connectionclosereason": {
+            "type": "string"
+          },
+          "clienttlsversion": {
+            "type": "string"
+          },
+          "origintlsversion": {
+            "type": "string"
+          },
+          "origintlscertificatevalidationresult": {
+            "type": "string"
+          },
+          "originip": {
+            "type": "string"
+          },
+          "sourceip": {
+            "type": "string"
+          },
+          "ingresscoloname": {
+            "type": "string"
+          },
+          "sessionid": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    {
+      "dataset": "access_requests",
+      "timestamp_field": "createdat",
+      "schema": {
+        "properties": {
+          "createdat": {
+            "type": "string"
+          },
+          "email": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    {
+      "dataset": "device_posture_results",
+      "timestamp_field": "timestamp",
+      "schema": {
+        "properties": {
+          "timestamp": {
+            "type": "string"
+          },
+          "email": {
+            "type": "string"
+          },
+          "devicename": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    {
+      "dataset": "warp_toggle_changes",
+      "timestamp_field": "timestamp",
+      "schema": {
+        "properties": {
+          "timestamp": {
+            "type": "string"
+          },
+          "useremail": {
+            "type": "string"
+          },
+          "hostname": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    {
+      "dataset": "dex_device_state_events",
+      "timestamp_field": "timestamp",
+      "schema": {
+        "properties": {
+          "timestamp": {
+            "type": "string"
+          },
+          "clientplatform": {
+            "type": "string"
+          },
+          "deviceregistrationid": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    {
+      "dataset": "audit_logs_v2",
+      "timestamp_field": "actiontimestamp",
+      "schema": {
+        "properties": {
+          "actiontimestamp": {
+            "type": "string"
+          },
+          "actoremail": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    {
+      "dataset": "audit_logs",
+      "timestamp_field": "when",
+      "schema": {
+        "properties": {
+          "when": {
+            "type": "string"
+          },
+          "actoremail": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    {
+      "dataset": "casb_findings",
+      "timestamp_field": "detectedtimestamp",
+      "schema": {
+        "properties": {
+          "detectedtimestamp": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    {
+      "dataset": "http_requests",
+      "timestamp_field": "edgeendtimestamp",
+      "schema": {
+        "properties": {
+          "edgeendtimestamp": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    {
+      "dataset": "gateway_http",
+      "timestamp_field": "datetime",
+      "schema": {
+        "properties": {
+          "datetime": {
+            "type": "string"
+          },
+          "email": {
+            "type": "string"
+          },
+          "devicename": {
+            "type": "string"
+          },
+          "action": {
+            "type": "string"
+          },
+          "httphost": {
+            "type": "string"
+          },
+          "url": {
+            "type": "string"
+          },
+          "httpstatuscode": {
+            "type": "string"
+          },
+          "httpmethod": {
+            "type": "string"
+          },
+          "policyname": {
+            "type": "string"
+          },
+          "applicationnames": {
+            "type": "string"
+          },
+          "sourceip": {
+            "type": "string"
+          },
+          "sourceport": {
+            "type": "string"
+          },
+          "destinationip": {
+            "type": "string"
+          },
+          "destinationport": {
+            "type": "string"
+          },
+          "httpversion": {
+            "type": "string"
+          },
+          "useragent": {
+            "type": "string"
+          },
+          "referer": {
+            "type": "string"
+          },
+          "categorynames": {
+            "type": "string"
+          },
+          "blockedfilename": {
+            "type": "string"
+          },
+          "blockedfilesize": {
+            "type": "string"
+          },
+          "sessionid": {
+            "type": "string"
+          },
+          "requestid": {
+            "type": "string"
+          },
+          "onramp": {
+            "type": "string"
+          },
+          "offramp": {
+            "type": "string"
+          },
+          "virtualnetworkname": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    {
+      "dataset": "gateway_network",
+      "timestamp_field": "datetime",
+      "schema": {
+        "properties": {
+          "datetime": {
+            "type": "string"
+          },
+          "email": {
+            "type": "string"
+          },
+          "devicename": {
+            "type": "string"
+          },
+          "action": {
+            "type": "string"
+          },
+          "sni": {
+            "type": "string"
+          },
+          "destinationip": {
+            "type": "string"
+          },
+          "destinationport": {
+            "type": "string"
+          },
+          "transport": {
+            "type": "string"
+          },
+          "policyname": {
+            "type": "string"
+          },
+          "applicationnames": {
+            "type": "string"
+          },
+          "sourceip": {
+            "type": "string"
+          },
+          "sourceport": {
+            "type": "string"
+          },
+          "detectedprotocol": {
+            "type": "string"
+          },
+          "overrideip": {
+            "type": "string"
+          },
+          "overrideport": {
+            "type": "string"
+          },
+          "sessionid": {
+            "type": "string"
+          },
+          "onramp": {
+            "type": "string"
+          },
+          "offramp": {
+            "type": "string"
+          },
+          "virtualnetworkname": {
+            "type": "string"
+          }
+        }
+      }
+    }
+  ],
+  "success": true
+}

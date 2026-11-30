@@ -116,3 +116,24 @@ cf_account_id() {
   fi
   cf_rest_get "accounts" | jq -r '.result[0].id // empty'
 }
+
+# cf_graphql <query> : GraphQL Analytics API を呼び JSON を stdout へ返す。
+# API token に Analytics 権限 (Account Analytics Read) が必要。
+cf_graphql() {
+  cf_require_token || return 1
+  local body
+  body="$(jq -n --arg q "$1" '{query: $q}')"
+  "$(cf_rest_curl)" -sS -H "Authorization: Bearer ${CLOUDFLARE_API_TOKEN}" \
+    -H "Content-Type: application/json" \
+    --data "$body" "$(cf_api_base)/graphql"
+}
+
+# cf_iso_hours_ago <N> : N 時間前の UTC ISO8601 タイムスタンプ (Linux/macOS 両対応)。
+cf_iso_hours_ago() {
+  local n="$1" epoch
+  epoch=$(( $(date +%s) - n * 3600 ))
+  case "$(uname -s)" in
+    Darwin) date -u -r "$epoch" '+%Y-%m-%dT%H:%M:%SZ' ;;
+    *) date -u -d "@$epoch" '+%Y-%m-%dT%H:%M:%SZ' ;;
+  esac
+}

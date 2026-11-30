@@ -26,9 +26,12 @@ check() {
 }
 
 run() {
-  ( set +e; export CLOUD_CLI_CURL="$STUB_DIR/curl" CLOUDFLARE_API_TOKEN=test-token; PATH="$STUB_DIR:$PATH" "$ROOT/bin/cft" "$@" ) 2>&1
+  ( set +e; export CLOUD_CLI_CURL="$STUB_DIR/curl" CLOUDFLARE_API_TOKEN=test-token \
+      CFT_CACHE_DIR="$PWD/tmp-cache"; PATH="$STUB_DIR:$PATH" "$ROOT/bin/cft" "$@" ) 2>&1
   return 0
 }
+
+rm -rf "$PWD/tmp-cache"
 
 # tunnel list
 out=$(run tunnel list)
@@ -87,17 +90,95 @@ fi
 out=$(run gateway list --json)
 check "gateway json"         '"block-social"' "$out"
 
-# gateway logs (cf logs query SQL)
+# gateway dns list (security categories: API fixture, subcategories あり)
+out=$(run gateway dns list)
+check "gateway dns policy block header" "[4] block-security-cats" "$out"
+check "gateway dns action upper"         "Action: BLOCK" "$out"
+check "gateway dns scope identity"       "Scope: admin@example.com" "$out"
+check "gateway dns categories header"    "Security Categories (3):" "$out"
+check "gateway dns category line"   "117  Malware" "$out"  # shellcheck disable=SC2016
+check "gateway dns unknown id"      "999  Unknown" "$out"
+check "gateway dns traffic line"    "Traffic: any(dns.security_category[*] in {117 131 999})" "$out"
+check "gateway dns filters line"    "Filters: dns" "$out"
+check "gateway dns id line"         "ID: rule-4" "$out"
+
+# identity 空（実環境の expression）でも空欄にならず、全 ID が名称付きで出る
+check "gateway dns real expr policy"   "[100] Block security threats" "$out"
+check "gateway dns real expr scope"    "Scope: All users" "$out"
+check "gateway dns real expr count"    "Security Categories (12):" "$out"
+for pair in "117  Malware" "131  Phishing" "80   Command and Control & Botnet" \
+            "175  DNS Tunneling" "176  Domain Generation Algorithm" \
+            "178  Brand Embedding" "83   Cryptomining" "151  Spam" \
+            "153  Spyware" "187  Compromised Domain" \
+            "188  Potentially unwanted software" "191  Scam"; do
+  check "gateway dns 12ids: $pair" "    $pair" "$out"
+done
+check "gateway dns real expr traffic"  "Traffic: any(dns.security_category[*] in {117 131 80 175 176 178 83 151 153 187 188 191})" "$out"
+check "gateway dns real expr id"       "ID: 2f1253d2-8a81-498c-92ec-045686cb256d" "$out"
+
+# キャッシュが書かれている
+if [[ -s "$PWD/tmp-cache/gateway_categories.json" ]]; then
+  pass=$((pass+1)); echo "ok: gateway categories cache written"
+else
+  fail=$((fail+1)); echo "FAIL: gateway categories cache written"
+fi
+
+# API 失敗でもキャッシュを使い一覧は失敗しない
+out=$(CFT_TEST_CATEGORIES=fail run gateway dns list)
+check "gateway dns cache on api error" "117  Malware" "$out"
+check "gateway dns cache on api error (unknown)" "999  Unknown" "$out"
+
+# キャッシュなし + API 失敗 → 静的 fallback（ドキュメント由来）で全 ID が名称付き
+rm -rf "$PWD/tmp-cache"
+out=$(CFT_TEST_CATEGORIES=fail run gateway dns list)
+check "gateway dns fallback names" "131  Phishing" "$out"
+check "gateway dns fallback tunneling" "175  DNS Tunneling" "$out"
+
+# subcategories なしの API レスポンスでも、fallback マージにより名称が埋まる
+rm -rf "$PWD/tmp-cache"
+out=$(CFT_TEST_CATEGORIES=nosub run gateway dns list)
+check "gateway dns nosub merged" "117  Malware" "$out"
+check "gateway dns nosub unknown only" "999  Unknown" "$out"
+
+# 逆順 (dns list) も受け付ける
+rm -rf "$PWD/tmp-cache"
+out=$(run gateway dns ls)
+check "gateway dns reversed order" "Malware" "$out"
+
+# gateway logs (GraphQL Analytics API)
 out=$(run gateway logs http)
 check "gateway logs header"   $'Time\tUser\tAction\tTarget\tStatus' "$out"
 check "gateway logs block"    "grok.com/api" "$out"
 check "gateway logs action"   "block" "$out"
 
 out=$(run gateway logs http --json)
-check "gateway logs json"     '"grok.com/api"' "$out"
+check "gateway logs json"     'grok.com/api' "$out"
 
-out=$(CLOUD_CLI_CF_BIN=cf PATH="$STUB_DIR:$PATH" CLOUD_CLI_DEBUG=1 "$ROOT/bin/cft" gateway logs http --action block)
-check "gateway logs debug"    "cf logs query" "$out"
+out=$(CLOUD_CLI_CF_BIN=cf CLOUD_CLI_CURL="$STUB_DIR/curl" CLOUDFLARE_API_TOKEN=test-token PATH="$STUB_DIR:$PATH" CLOUD_CLI_DEBUG=1 "$ROOT/bin/cft" gateway logs http --action block || true)
+check "gateway logs debug"    "POST /graphql gatewayL7RequestsAdaptiveGroups" "$out"
+
+# gateway sessions (cft logs sessions に委譲)
+out=$(run gateway sessions --close-reason CLIENT_TLS_ERROR)
+check "gateway sessions header" $'Time\tUser\tDevice\tSNI' "$out"
+check "gateway sessions row"    "api2.cursor.sh" "$out"
+check "gateway sessions reason" "CLIENT_TLS_ERROR" "$out"
+
+# gateway tls-errors: TLS 関連の切断理由のみ (旧実装の不具合修正)
+out=$(run gateway tls-errors)
+check "gateway tls-errors note"   "--tls-errors" "$out"
+check "gateway tls-errors row"    "api2.cursor.sh" "$out"
+if [[ "$out" == *"example.com"* && "$out" != *'"sni": "example.com"'* ]]; then
+  :
+fi
+if [[ "$out" == *"CLIENT_CLOSED"* ]]; then
+  fail=$((fail+1)); echo "FAIL: tls-errors should exclude CLIENT_CLOSED"
+else
+  pass=$((pass+1)); echo "ok: tls-errors excludes non-TLS close reason"
+fi
+
+# gateway logs: 逆順 (http logs) も受け付ける
+out=$(run gateway http logs)
+check "gateway logs reversed order" "grok.com/api" "$out"
 
 # application list
 out=$(run application list)
@@ -119,6 +200,208 @@ check "user list row"        "user@example.com" "$out"
 # raw delegation
 out=$(run raw --help)
 check "raw delegation"       "The Cloudflare CLI" "$out"
+
+# api: REST 直接呼び出し (GET)
+out=$(run api accounts/acct-1/gateway/categories)
+check "api get categories"   '"Security threats"' "$out"
+
+# api: POST (Logs Explorer SQL)
+out=$(run api -X POST accounts/acct-1/logs/explorer/query/sql --type text/plain --body "SELECT 1")
+check "api post sql"         '"malware.example.com"' "$out"
+
+# api: token なし
+out=$( ( set +e; unset CLOUDFLARE_API_TOKEN; export CLOUD_CLI_CURL="$STUB_DIR/curl" \
+    CFT_CACHE_DIR="$PWD/tmp-cache"; PATH="$STUB_DIR:$PATH" "$ROOT/bin/cft" api accounts ) 2>&1 || true )
+check "api requires token"   "CLOUDFLARE_API_TOKEN is required" "$out"
+
+# ---------------------------------------------------------------------------
+# cft logs (Log Explorer SQL)
+# ---------------------------------------------------------------------------
+
+# logs datasets list
+out=$(run logs datasets list)
+check "logs datasets list header"  $'Dataset\tDatasetID' "$out"
+check "logs datasets list row"     "gateway_dns" "$out"
+check "logs datasets list enabled" "01a21c6d0f6771e3961166965d2fcb05" "$out"
+
+out=$(run logs datasets list --json)
+check "logs datasets list json" '"deletion_protection":true' "$out"
+
+# logs datasets available (configured / unsupported / not_enabled の区別)
+out=$(run logs datasets available)
+check "logs available configured"   'gateway_dns                  datetime           9   configured' "$out"
+check "logs available unsupported"  'unsupported' "$out"
+check "logs available not_enabled"  'not_enabled' "$out"
+
+# logs datasets show
+out=$(run logs datasets show gateway_dns)
+check "logs datasets show state"  "State:              configured" "$out"
+check "logs datasets show id"     "Dataset ID:         01a21c6d0f6771e3961166965d2fcb05" "$out"
+check "logs datasets show time"   "TimeField:          datetime" "$out"
+
+out=$(run logs datasets show http_requests)
+check "logs datasets show unsupported" "State:              unsupported" "$out"
+check "logs datasets show note"        "unsupported dataset" "$out"
+
+out=$(run logs datasets show nosuch || true)
+check "logs datasets show unknown" "unknown dataset: nosuch" "$out"
+
+# logs fields
+out=$(run logs fields gateway_dns)
+check "logs fields queryname"   "queryname" "$out"
+check "logs fields resolver"    "resolverdecision" "$out"
+check "logs fields note"        "Logpush" "$out"
+
+# logs query (汎用検索)
+out=$(run logs query gateway_dns --limit 5)
+check "logs query header"    $'Time\tUser\tDevice\tApp' "$out"
+check "logs query row"       "malware.example.com" "$out"
+
+out=$(run logs query gateway_dns --json)
+check "logs query json" '"queryname":"malware.example.com"' "$out"
+
+out=$(run logs query gateway_dns --csv)
+check "logs query csv" '"malware.example.com"' "$out"
+
+# logs query: unknown dataset / unsupported dataset
+out=$(run logs query nosuch_dataset || true)
+check "logs query unknown dataset" "unknown dataset: nosuch_dataset" "$out"
+
+out=$(run logs query http_requests || true)
+check "logs query unsupported" "not entitled for Log Explorer" "$out"
+
+# logs query: 未知フィールドの拒否
+out=$(run logs query gateway_dns --filter nosuchfield=1 || true)
+check "logs query unknown field" "has no field 'nosuchfield'" "$out"
+
+# logs query: 数値検証
+out=$(run logs query gateway_dns --hours abc || true)
+check "logs query bad hours" "--hours requires a non-negative integer" "$out"
+
+# logs gateway
+out=$(run logs gateway dns)
+check "logs gateway dns header" $'Time\tUser\tDevice\tApp\tQuery' "$out"
+check "logs gateway dns row"    "malware.example.com" "$out"
+check "logs gateway dns policy" "block-security" "$out"
+
+out=$(run logs gateway http --action block)
+check "logs gateway http filter" "block" "$out"
+
+# logs sessions
+out=$(run logs sessions)
+check "logs sessions header" $'Time\tUser\tDevice\tSNI\tOrigin IP\tCloseReason' "$out"
+check "logs sessions row"    "api2.cursor.sh" "$out"
+
+# logs sessions --tls-errors (CLIENT_CLOSED を除外)
+out=$(run logs sessions --tls-errors)
+check "logs sessions tls row" "api2.cursor.sh" "$out"
+if [[ "$out" == *"CLIENT_CLOSED"* ]]; then
+  fail=$((fail+1)); echo "FAIL: logs sessions --tls-errors should exclude CLIENT_CLOSED"
+else
+  pass=$((pass+1)); echo "ok: logs sessions tls-errors filter"
+fi
+
+# logs sessions --summary (母数はエラー絞り込み前の全セッション)
+out=$(run logs sessions --summary)
+check "logs summary header"  $'Device\tSNI\tTotal\tTLSErrors\tErrorRate%' "$out"
+check "logs summary row"     'macbook-pro  api2.cursor.sh  2  2  100' "$out"
+check "logs summary ok row"  'macbook-pro  example.com     1  0  0' "$out"
+
+out=$(run logs sessions --summary --min-error-rate 50)
+if [[ "$out" == *"example.com"* ]]; then
+  fail=$((fail+1)); echo "FAIL: --min-error-rate 50 should exclude 0% group"
+else
+  pass=$((pass+1)); echo "ok: --min-error-rate filter"
+fi
+
+# --summary は SQL GROUP BY (サーバ側集計) を使う
+out=$(CLOUD_CLI_CF_BIN=cf CLOUD_CLI_CURL="$STUB_DIR/curl" CLOUDFLARE_API_TOKEN=test-token PATH="$STUB_DIR:$PATH" CLOUD_CLI_DEBUG=1 "$ROOT/bin/cft" logs sessions --summary --hours 48 || true)
+check "logs summary sql group by" "GROUP BY devicename" "$out"
+
+# --tls-errors は SQL 側で LIKE '%TLS%' により LIMIT 前に絞り込む
+out=$(CLOUD_CLI_CF_BIN=cf CLOUD_CLI_CURL="$STUB_DIR/curl" CLOUDFLARE_API_TOKEN=test-token PATH="$STUB_DIR:$PATH" CLOUD_CLI_DEBUG=1 "$ROOT/bin/cft" logs sessions --tls-errors --hours 48 || true)
+check "logs tls-errors sql like" "connectionclosereason LIKE" "$out"
+
+# graphql dns の --action は決め打ちせず SQL の判定フィールドへ誘導する
+out=$(run analytics gateway dns --action block || true)
+check "analytics dns action guidance" "use the Log Explorer decision field instead" "$out"
+check "analytics dns action hint" "cft logs gateway dns --filter resolverdecision=" "$out"
+
+out=$(run gateway logs dns --action block || true)
+check "gateway logs dns action guidance" "use the Log Explorer decision field instead" "$out"
+
+# logs sessions --json / --detail
+out=$(run logs sessions --json)
+check "logs sessions json" '"sessionid": "sess-1"' "$out"
+
+out=$(run logs sessions --detail --limit 1)
+check "logs sessions detail col"  "Session ID" "$out"
+check "logs sessions detail cert" "Cert Issuer" "$out"
+
+# logs sessions --user / --device
+out=$(run logs sessions --user user@example.com --limit 1)
+check "logs sessions user filter" "api2.cursor.sh" "$out"
+
+# logs access
+out=$(run logs access)
+check "logs access header" $'Time\tUser\tApp\tAction\tAllowed' "$out"
+check "logs access row"    "redmine.example.com" "$out"
+
+# logs device posture
+out=$(run logs device posture)
+check "logs device posture header" $'Time\tUser\tDevice\tCheck' "$out"
+check "logs device posture row"    "disk-encryption" "$out"
+
+# logs warp toggle
+out=$(run logs warp toggle)
+check "logs warp toggle header" $'Time\tUser\tHostname\tToggled' "$out"
+check "logs warp toggle row"    "macbook-pro" "$out"
+
+# logs dex device
+out=$(run logs dex device)
+check "logs dex device header" $'Time\tPlatform\tStatus' "$out"
+check "logs dex device row"    "darwin" "$out"
+
+# logs dex device --user は非対応 (明示エラー)
+out=$(run logs dex device --user user@example.com || true)
+check "logs dex user unsupported" "--user is not supported" "$out"
+
+# logs audit (v2 既定 / --legacy)
+out=$(run logs audit)
+check "logs audit header"  $'Time\tActor\tActor Type\tAction\tResult\tProduct' "$out"
+check "logs audit row"     "access_application_update" "$out"
+
+out=$(run logs audit --legacy)
+check "logs audit legacy note" "audit_logs_v2 (既定)" "$out"
+
+# logs audit: unknown option
+out=$(run logs audit --nosuch || true)
+check "logs audit unknown opt" "unknown option: --nosuch" "$out"
+
+# ---------------------------------------------------------------------------
+# cft analytics (GraphQL 集計)
+# ---------------------------------------------------------------------------
+
+out=$(run analytics gateway http)
+check "analytics http header" $'Time\tUser\tAction\tTarget\tStatus\tCount' "$out"
+check "analytics http row"    "grok.com/api" "$out"
+check "analytics count col"   "1" "$out"
+
+out=$(run analytics gateway dns)
+check "analytics dns header" $'Time\tUser\tAction\tTarget\tDecision' "$out"
+
+out=$(run analytics gateway http --json)
+check "analytics json" '"count":1' "$out"
+
+out=$(run analytics gateway nosuch || true)
+check "analytics unknown dataset" "unknown gateway dataset: nosuch" "$out"
+
+out=$(run analytics bogus || true)
+check "analytics unknown command" "unknown analytics command: bogus" "$out"
+
+# logs help
+out=$(run logs help)
+check "logs help" "cft logs <command>" "$out"
 
 # unknown command
 out=$(run tunnel bogus || true)

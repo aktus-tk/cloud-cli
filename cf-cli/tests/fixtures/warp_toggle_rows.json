@@ -1,0 +1,12 @@
+{
+  "result": [
+    {
+      "timestamp": "2026-11-27T07:00:00Z",
+      "useremail": "user@example.com",
+      "hostname": "macbook-pro",
+      "toggled": "ON",
+      "deviceregistrationid": "reg-1"
+    }
+  ],
+  "success": true
+}

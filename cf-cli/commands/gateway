@@ -2,12 +2,141 @@
 set -e
 
 source "$(dirname "$(readlink -f "$0")")/_lib/cf.sh"
+source "$(dirname "$(readlink -f "$0")")/_lib/log_explorer.sh"
 
 cmd=$1
 shift || true
 
 # Zero Trust Gateway rules の一覧。type で dns / http / network に絞り込む。
 # 絞り込みは cf の --filter filters:<type> を使用する。
+# security / content カテゴリの ID→名称辞書 (TSV) を返す。
+# 優先順位: キャッシュ → GET /accounts/{id}/gateway/categories (Zero Trust Read) →
+# 公式ドキュメント由来の静的 fallback。
+# 出典: https://developers.cloudflare.com/cloudflare-one/traffic-controls/domain-categories/
+gateway_categories_fallback() {
+  cat <<'EOF'
+21	Security threats
+31	Always blocked
+32	Security Risks
+68	Anonymizer
+80	Command and Control & Botnet
+83	Cryptomining
+117	Malware
+131	Phishing
+134	Private IP Address
+151	Spam
+153	Spyware
+175	DNS Tunneling
+176	Domain Generation Algorithm
+178	Brand Embedding
+187	Compromised Domain
+188	Potentially unwanted software
+191	Scam
+128	Parked & For Sale Domains
+169	New Domains
+177	Newly Seen Domains
+170	Child Abuse
+182	CIPA Filter
+EOF
+}
+
+gateway_categories_tsv() {
+  local cache_dir="${CFT_CACHE_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/cft}"
+  local cache_file="$cache_dir/gateway_categories.json"
+  local json="" api=""
+  if [[ -s "$cache_file" ]]; then
+    json="$(cat "$cache_file")"
+  else
+    local acct
+    acct="$(cf_account_id 2>/dev/null || true)"
+    if [[ -n "$acct" ]]; then
+      json="$(cf_rest_get "accounts/$acct/gateway/categories" 2>/dev/null || true)"
+      if ! jq -e '.success == true' >/dev/null 2>&1 <<<"$json"; then
+        json=""
+      else
+        mkdir -p "$cache_dir" 2>/dev/null || true
+        printf '%s\n' "$json" > "$cache_file" 2>/dev/null || true
+      fi
+    fi
+  fi
+  if [[ -n "$json" ]]; then
+    api="$(jq -r '(.result // [])[] | (([.id, (.name // "")] | @tsv),
+      ((.subcategories // [])[] | [.id, (.name // "")] | @tsv))' <<<"$json" 2>/dev/null || true)"
+  fi
+  # API 値を優先し、API に無い ID のみ静的 fallback で補完する
+  {
+    if [[ -n "$api" ]]; then printf '%s\n' "$api"; fi
+    gateway_categories_fallback
+  } | awk -F'\t' '!seen[$1]++'
+}
+
+# traffic expression 内の dns.security_category ID を "ID\t名称" 行で返す。
+# dns.content_category は別体系として扱わない（本関数は security のみ）。
+gateway_resolve_categories() {
+  local map=$1 traffic=$2 id name
+  while IFS= read -r id; do
+    [[ -z "$id" ]] && continue
+    name="$(awk -F'\t' -v id="$id" '$1==id{print $2; exit}' <<<"$map")"
+    if [[ -z "$name" ]]; then
+      printf '%s\tUnknown\n' "$id"
+    else
+      printf '%s\t%s\n' "$id" "$name"
+    fi
+  done < <(printf '%s' "$traffic" \
+    | grep -oE 'dns\.security_category[^{]*\{[^}]*\}' \
+    | grep -oE '[0-9]+' | sort -un)
+  return 0
+}
+
+# gateway rules dns 一覧（ポリシー単位の複数行表示・security category 名称付き）
+gateway_dns_list() {
+  local -a args=(zero-trust gateway rules list --filter filters:dns)
+  cf_debug_exit "${args[@]}"
+  local map
+  map="$(gateway_categories_tsv)"
+  # 空フィールドを壊さないため、フィールド区切りに \x1f (Unit Separator) を使う。
+  # IFS=$'\t' はタブが IFS whitespace のため連続タブ（空フィールド）が潰れる。
+  cf_list_json "${args[@]}" | jq -r '
+    .[]
+    | ([
+        ((.precedence // "") | tostring),
+        (.name // ""),
+        (.action // ""),
+        ((.enabled // false) | tostring),
+        ((.identity // null)
+          | if . == null or . == {} then ""
+            else ([.. | scalars] | map(tostring) | join(",")) end),
+        (.traffic // ""),
+        ((.filters // []) | join(",")),
+        (.id // "")
+      ] | join("\u001f"))
+  ' | sort -t$'\x1f' -k1,1n |
+  while IFS=$'\x1f' read -r prec name action enabled identity traffic filters id; do
+    local cats cat_count scope
+    cats="$(gateway_resolve_categories "$map" "$traffic")"
+    cat_count="$(grep -c . <<<"$cats" || true)"
+    if [[ -z "$identity" ]]; then
+      scope="All users"
+    else
+      scope="$identity"
+    fi
+    echo "[$prec] $name"
+    echo "  Action: ${action^^}"
+    echo "  Enabled: $enabled"
+    echo "  Scope: $scope"
+    if [[ "$cat_count" -gt 0 ]]; then
+      echo "  Security Categories ($cat_count):"
+      while IFS=$'\t' read -r cid cname; do
+        printf '    %-4s %s\n' "$cid" "$cname"
+      done <<<"$cats"
+    fi
+    echo "  Traffic: $traffic"
+    echo "  Filters: $filters"
+    echo "  ID: $id"
+    echo ""
+  done
+}
+
 gateway_list() {
   local type="${1:-}"
   local -a args=(zero-trust gateway rules list)
@@ -36,63 +165,44 @@ gateway_list() {
   ' | sort -n | cf_table
 }
 
-# Zero Trust Gateway の allow/block ログ。Cloudflare Logs Explorer (SQL) で
-# gateway_http / gateway_dns / gateway_network データセットを照会する。
-# API token に Logs (Logs Explorer Read) 権限が必要。
+# Zero Trust Gateway の allow/block ログ。GraphQL Analytics API を使用
+# (旧体系の互換コマンド。新体系は cft analytics gateway / cft logs gateway)。
 gateway_logs() {
   local dataset="${1:-http}"
   shift || true
-  local action="" hours=24 limit=50 as_json=0 raw_sql=""
-  while [[ $# -gt 0 ]]; do
-    case "$1" in
-      --action) action="$2"; shift 2 ;;
-      --hours) hours="$2"; shift 2 ;;
-      --limit) limit="$2"; shift 2 ;;
-      --json) as_json=1; shift ;;
-      --raw) raw_sql="$2"; shift 2 ;;
-      *) echo "unknown gateway logs option: $1" >&2; exit 1 ;;
-    esac
-  done
-  local table cols target_col extra_col extra_label
   case "$dataset" in
-    http)    table=gateway_http;    target_col=URL;          extra_col="HTTPStatusCode"; extra_label=Status ;;
-    dns)     table=gateway_dns;     target_col=QueryName;    extra_col="QueryType";      extra_label=Type ;;
-    network) table=gateway_network; target_col=SNI;          extra_col="DestinationIP";  extra_label=DstIP ;;
+    http|dns|network) ;;
     *) echo "unknown gateway dataset: $dataset (http / dns / network)" >&2; exit 1 ;;
   esac
-  local sql
-  if [[ -n "$raw_sql" ]]; then
-    sql="$raw_sql"
-  else
-    sql="SELECT Datetime, Email, Action, ${target_col} AS Target, ${extra_col} AS Extra FROM ${table} WHERE Datetime >= now() - INTERVAL '${hours}' HOUR"
-    if [[ -n "$action" ]]; then
-      sql+=" AND Action = '${action}'"
-    fi
-    sql+=" ORDER BY Datetime DESC LIMIT ${limit}"
+  LE_JSON=0 LE_CSV=0
+  local -a rest=()
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --json) LE_JSON=1; shift ;;
+      --csv)  LE_CSV=1; shift ;;
+      --raw) echo "--raw is no longer supported (SQL Logs Explorer is not entitled); use --json" >&2; exit 1 ;;
+      *) rest+=("$1"); shift ;;
+    esac
+  done
+  echo "# 旧互換コマンド。新体系: cft analytics gateway $dataset (集計) / cft logs gateway $dataset (生ログ SQL)" >&2
+  local rows target extra label
+  case "$dataset" in
+    http)    target=url;       extra=httpStatusCode; label=Status ;;
+    dns)     target=queryName; extra=resolverDecision; label=Decision ;;
+    network) target=sni;       extra=destinationIp;  label=DstIP ;;
+  esac
+  # --debug 時は le_gateway_graphql 内の cf_debug_exit が表示して exit 0 する
+  if [[ "${CLOUD_CLI_DEBUG:-0}" == "1" ]]; then
+    le_gateway_graphql "$dataset" "${rest[@]}"
   fi
-  cf_debug_exit "logs query --body ${sql}"
-  local out
-  if ! out="$(cf_json logs query --body "$sql")"; then
-    return 1
-  fi
-  local rows
-  rows="$(printf '%s\n' "$out" | jq -c 'if type == "array" then . else (.result // .data // .rows // []) end')"
-  if [[ "$as_json" -eq 1 ]]; then
-    printf '%s\n' "$rows"
-    return 0
-  fi
-  echo -e "Time\tUser\tAction\tTarget\t${extra_label}"
-  printf '%s\n' "$rows" | jq -r --arg extra "$extra_col" '
-    .[]
-    | [
-        (.Datetime // .datetime // ""),
-        (.Email // .email // ""),
-        (.Action // .action // ""),
-        (.Target // ""),
-        ((.[$extra]) // "" | tostring)
-      ]
-    | @tsv
-  ' | cf_table
+  rows="$(le_gateway_graphql "$dataset" "${rest[@]}")" || return 1
+  le_gateway_graphql_table "$rows" "$target" "$extra" "$label"
+}
+
+# sessions は新体系 cft logs sessions に委譲する (互換維持)。
+gateway_sessions() {
+  echo "# 旧互換コマンド。cft logs sessions に委譲します" >&2
+  exec "$(dirname "$(readlink -f "$0")")/logs" sessions "$@"
 }
 
 usage() {
@@ -104,23 +214,51 @@ Zero Trust Gateway の調査（読み取り専用）
 commands:
   list [TYPE]       Gateway rules 一覧 (cf zero-trust gateway rules list)
                     TYPE は dns / http / network で絞り込み（--filter filters:TYPE）
-  logs [DATASET]    Gateway 判定ログ (allow / block) の照会 (cf logs query / SQL)
+  dns list / list dns
+                    dns ルールの詳細一覧。dns.security_category の ID を
+                    カテゴリ名称付きで表示する。
+                    名称は GET /accounts/{id}/gateway/categories
+                    (Zero Trust Read) から取得し、~/.cache/cft/ にキャッシュ。
+                    API 取得失敗時は公式ドキュメント由来の静的 fallback を使用
+                    （出典: cloudflare-one/traffic-controls/domain-categories）。
+                    未知 ID は Unknown と表示（ID も併記）。環境変数:
+                      CFT_CACHE_DIR    キャッシュ先（既定 ~/.cache/cft）
+  logs [DATASET]    Gateway 判定ログの照会 (GraphQL Analytics API / 旧互換コマンド)
+                    新体系: 集計は cft analytics gateway DATASET、
+                    生ログ (全フィールド SQL) は cft logs gateway DATASET
                     DATASET: http (既定) / dns / network
                     options:
-                      --action allow|block   判定で絞り込み
+                      --action allow|block   判定で絞り込み (dns は非対応)
                       --hours N              過去 N 時間 (既定 24)
                       --limit N              最大 N 件 (既定 50)
-                      --json                 JSON で出力
-                      --raw "SQL"            SQL をそのまま指定
-                    ※ API token に Logs 権限 (Logs Explorer Read) が必要
+                      --json / --csv         JSON / CSV 出力
+                    ※ API token に Account Analytics Read 権限が必要
+                      (Log Explorer 契約は不要。dns の Decision は数値コードで
+                       block への対応未検証のため --action では絞り込まない。
+                       block 判定は cft logs gateway dns --filter resolverdecision=... を使う)
+  sessions          L4 セッションログ。cft logs sessions に委譲 (互換維持)
+                    options:
+                      --sni NAME             SNI で絞り込み (完全一致)
+                      --close-reason REASON  切断理由で絞り込み
+                                             (CLIENT_TLS_ERROR / IDLE_TIMEOUT 等)
+                      --user EMAIL / --device NAME
+                      --hours N / --limit N / --json / --csv / --detail / --summary
+                    ※ Log Explorer で zero_trust_network_sessions dataset を
+                      有効化し、token に Logs Read + Zero Trust PII が必要
+  tls-errors        TLS 関連の切断理由 (接続切断理由に TLS を含む: CLIENT_TLS_ERROR 等)
+                    のセッションのみを表示。cft logs sessions --tls-errors に委譲
+                    (旧実装では TLS error filter が付かない不具合があったため修正)
   --json            cf の JSON をそのまま出力
   raw ARGS...       公式 cf CLI にそのまま委譲
 
 examples:
   cft gateway list
   cft gateway list dns
-  cft gateway logs http --action block
-  cft gateway logs http --hours 48 --limit 100
+  cft gateway dns list            # security category 名称付きの詳細表示
+  cft gateway logs http --action block        # 旧互換 (cft analytics gateway http)
+  cft gateway http logs --hours 48 --limit 100
+  cft gateway sessions --close-reason CLIENT_TLS_ERROR   # cft logs sessions に委譲
+  cft gateway tls-errors --sni api2.cursor.sh            # TLS error のみ表示
 EOF
 }
 
@@ -139,6 +277,24 @@ case "$cmd" in
     ;;
   logs)
     gateway_logs "${1:-http}" "${@:2}"
+    ;;
+  tls-errors)
+    echo "# tls-errors: 切断理由に TLS を含むセッションのみに絞り込みます (cft logs sessions --tls-errors)" >&2
+    exec "$(dirname "$(readlink -f "$0")")/logs" sessions --tls-errors "$@"
+    ;;
+  sessions)
+    gateway_sessions "$@"
+    ;;
+  http|dns|network)
+    # cft gateway http logs / cft gateway logs http の両方を受け付ける
+    if [[ "${1:-}" == "logs" ]]; then
+      gateway_logs "$cmd" "${@:2}"
+    elif [[ "$cmd" == "dns" && ( "${1:-}" == "list" || "${1:-}" == "ls" || -z "${1:-}" ) ]]; then
+      # cft gateway dns list / cft gateway dns（逆順も受付）
+      gateway_dns_list "${@:2}"
+    else
+      gateway_logs "$cmd" "$@"
+    fi
     ;;
   raw)
     exec "$CF_BIN" "$@"

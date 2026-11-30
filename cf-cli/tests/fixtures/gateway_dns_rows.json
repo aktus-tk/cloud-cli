@@ -1,0 +1,16 @@
+{
+  "result": [
+    {
+      "datetime": "2026-11-26T06:00:00Z",
+      "email": "user@example.com",
+      "devicename": "macbook-pro",
+      "applicationname": "Cursor",
+      "queryname": "malware.example.com",
+      "resolverdecision": 2,
+      "rcode": "NOERROR",
+      "resolverpolicyname": "block-security",
+      "resolvedips": ["192.0.2.1", "192.0.2.2"]
+    }
+  ],
+  "success": true
+}

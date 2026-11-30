@@ -1,0 +1,87 @@
+#!/usr/bin/env bash
+set -e
+
+source "$(dirname "$(readlink -f "$0")")/_lib/cf.sh"
+source "$(dirname "$(readlink -f "$0")")/_lib/log_explorer.sh"
+
+# GraphQL Analytics API による Gateway 判定ログの照会（集計系）。
+# 生ログ (SQL / Log Explorer) は cft logs を使う。
+
+usage() {
+  cat <<'EOF'
+usage: cft analytics gateway <dns|http|network> [options]
+
+GraphQL Analytics API による Gateway 判定ログの照会（読み取り専用）。
+アダプティブグループ集計のため、同一条件のイベントは count にまとめられる。
+生ログ (SQL / Log Explorer) は cft logs gateway ... を使う。
+
+commands:
+  gateway http     L7 HTTP リクエスト判定 (gatewayL7RequestsAdaptiveGroups)
+  gateway dns      DNS リゾルバ判定 (gatewayResolverQueriesAdaptiveGroups)
+  gateway network  L4 ネットワーク判定 (gatewayL4SessionsAdaptiveGroups)
+
+options:
+  --action allow|block   判定で絞り込み (dns は非対応)
+                         dns の resolverDecision は数値コードで block への対応が
+                         未検証のため絞り込まない。block 判定は Log Explorer の
+                         実際の判定フィールド (SQL resolverdecision 文字列) を使う:
+                           cft logs gateway dns --filter resolverdecision=<DECISION>
+  --hours N              過去 N 時間 (既定 24)
+  --limit N              最大 N 件 (既定 50。集計グループ数の上限)
+  --json                 JSON で出力 (count を含む)
+  --csv                  CSV で出力
+  --debug                実行予定の API 呼び出しのみ表示（実行しない）
+
+notes:
+  - API token に Account Analytics Read 権限が必要
+    (Log Explorer 契約は不要。Log Explorer が使える環境では cft logs gateway の
+     SQL 照会の方が全フィールドを取得できる)
+
+examples:
+  cft analytics gateway http --action block
+  cft analytics gateway dns --hours 168 --limit 100
+  cft analytics gateway network --json
+EOF
+}
+
+cmd="${1:-}"
+shift || true
+
+case "$cmd" in
+  gateway)
+    dataset="${1:-http}"
+    shift || true
+    case "$dataset" in
+      http)     target=url;      extra=httpStatusCode; label=Status ;;
+      dns)      target=queryName; extra=resolverDecision; label=Decision ;;
+      network)  target=sni;      extra=destinationIp;  label=DstIP ;;
+      *)
+        echo "unknown gateway dataset: $dataset (http / dns / network)" >&2
+        exit 1
+        ;;
+    esac
+    LE_JSON=0 LE_CSV=0
+    rest=()
+    while [[ $# -gt 0 ]]; do
+      case "$1" in
+        --json) LE_JSON=1; shift ;;
+        --csv)  LE_CSV=1; shift ;;
+        *)      rest+=("$1"); shift ;;
+      esac
+    done
+    # --debug 時は le_gateway_graphql 内の cf_debug_exit が表示して exit 0 する
+    if [[ "${CLOUD_CLI_DEBUG:-0}" == "1" ]]; then
+      le_gateway_graphql "$dataset" "${rest[@]}"
+    fi
+    rows="$(le_gateway_graphql "$dataset" "${rest[@]}")" || exit 1
+    le_gateway_graphql_table "$rows" "$target" "$extra" "$label"
+    ;;
+  help|-h|--help|"")
+    usage
+    ;;
+  *)
+    echo "unknown analytics command: $cmd" >&2
+    usage >&2
+    exit 1
+    ;;
+esac
