@@ -80,6 +80,23 @@ if [[ "$print_url" == 1 ]]; then
   console_mode+=(-u)
 fi
 
+# granted に存在しない別名を実際のコンソール URL へマップする
+# (granted は未知のエイリアスを <service>/home にフォールバックし 404 になる)
+open_alias_url() {
+  local region="${AWS_REGION:-${AWS_DEFAULT_REGION:-us-east-1}}"
+  case "$1" in
+    alb|elbv2)
+      echo "https://${region}.console.aws.amazon.com/ec2/home?region=${region}#LoadBalancers:"
+      ;;
+    elb|elbv1)
+      echo "https://${region}.console.aws.amazon.com/ec2/home?region=${region}#LoadBalancers:classicLoadBalancers"
+      ;;
+    *)
+      return 1
+      ;;
+  esac
+}
+
 case "${1:-}" in
   help|--help|-h)
     usage
@@ -106,6 +123,10 @@ case "${1:-}" in
   *)
     require_profile
     require_assume
+    if alias_url="$(open_alias_url "$1")"; then
+      shift || true
+      exec assume "$AWS_PROFILE" "${console_mode[@]}" --console-destination "$alias_url" "${region_args[@]}" "$@"
+    fi
     exec assume "$AWS_PROFILE" "${console_mode[@]}" -s "$1" "${region_args[@]}" "${@:2}"
     ;;
 esac
