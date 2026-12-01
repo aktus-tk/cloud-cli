@@ -16,6 +16,7 @@ commands:
   subnets [vpc-id|name] [--csv]      サブネット一覧（省略時は全 VPC）
   subnet <subnet-id|name>            サブネットの詳細
   routes [vpc-id|name] [--csv]       ルートテーブルとルート（省略時は全 VPC）
+  nat [vpc-id|name] [--csv]          NAT Gateway 一覧（省略時は全 VPC）
 
 examples:
   awst vpc ls
@@ -24,6 +25,7 @@ examples:
   awst vpc subnets my-vpc --csv
   awst vpc subnet app-private-a
   awst vpc routes my-vpc
+  awst vpc nat my-vpc
 EOF
 }
 
@@ -284,6 +286,62 @@ vpc_routes() {
   '
 }
 
+vpc_nat() {
+  local vpc_key=""
+  local fmt="table"
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --csv) fmt="--csv"; shift ;;
+      *)
+        vpc_key="$1"
+        shift
+        ;;
+    esac
+  done
+
+  local -a args=()
+  if [[ -n "$vpc_key" ]]; then
+    local vpc_id
+    vpc_id="$(vpc_resolve_id "$vpc_key")"
+    args=(--filter "Name=vpc-id,Values=$vpc_id")
+  fi
+
+  local json
+  json="$(aws ec2 describe-nat-gateways "${args[@]}" --output json)"
+
+  if [[ "$fmt" == "--csv" ]]; then
+    echo "NatGatewayId,Name,VpcId,SubnetId,State,PrivateIp,PublicIp,CreateTime"
+    echo "$json" | jq -r '
+      .NatGateways[] |
+      [
+        .NatGatewayId,
+        ((.Tags // [] | map(select(.Key == "Name")) | .[0].Value) // "-"),
+        .VpcId,
+        .SubnetId,
+        .State,
+        ((.NatGatewayAddresses // [])[0].PrivateIp // "-"),
+        ((.NatGatewayAddresses // [])[0].PublicIp // "-"),
+        (.CreateTime // "-")
+      ] | @csv
+    '
+  else
+    echo -e "NatGatewayId\tName\tVpcId\tSubnetId\tState\tPrivateIp\tPublicIp\tCreateTime"
+    echo "$json" | jq -r '
+      .NatGateways[] |
+      [
+        .NatGatewayId,
+        ((.Tags // [] | map(select(.Key == "Name")) | .[0].Value) // "-"),
+        .VpcId,
+        .SubnetId,
+        .State,
+        ((.NatGatewayAddresses // [])[0].PrivateIp // "-"),
+        ((.NatGatewayAddresses // [])[0].PublicIp // "-"),
+        (.CreateTime // "-")
+      ] | @tsv
+    ' | column -t -s $'\t'
+  fi
+}
+
 case "$sub" in
   ls|list)
     vpc_ls "$@"
@@ -299,6 +357,9 @@ case "$sub" in
     ;;
   routes|route)
     vpc_routes "$@"
+    ;;
+  nat)
+    vpc_nat "$@"
     ;;
   help|--help|-h|"")
     usage

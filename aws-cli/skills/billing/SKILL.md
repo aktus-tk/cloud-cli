@@ -1,6 +1,6 @@
 ---
 name: awst-billing
-description: awst で AWS 請求情報を取得するときに使う。Cost Explorer API (aws ce) のラッパー。月間サービス別請求 (monthly) と日別推移 (daily) を提供。
+description: awst で AWS 請求情報を取得するときに使う。Cost Explorer API (aws ce) のラッパー。月間サービス別請求 (monthly)、日別推移 (daily)、コストが出ているリージョン一覧 (ce regions) を提供。
 ---
 
 # awst billing
@@ -40,9 +40,23 @@ awst billing monthly 2026 7 --service 'Amazon EC2'  # 特定サービスに絞�
 - **Tax**: 消費税は `NetUnblendedCost` 上では「Tax」というサービス名で別レコードとして表示される。request 書の税額とも一致しない場合がある（AWS の税計算が API とは独立しているため）。
 - **Marketplace**: API 上は通常のサービスとして表示され、請求書上は別プロバイダー行として分離される。
 
+## リージョン一覧 (`awst ce regions`)
+
+直近 N 日で Cost Explorer 上 `UnblendedCost` が 0 以外のリージョンを列挙する。全リージョン横断の EC2 SG 確認など、調査対象リージョンの絞り込みに使う。
+
+```bash
+awst ce regions                      # 1 行 1 リージョン（重複除去、global/NoRegion 除外）
+awst ce regions --by-period          # 月次バケットごとにタブ区切り（aws ce --output text に近い）
+awst ce regions --include-non-regional
+awst ce regions --days 30 --csv
+```
+
+実装: `aws-cli/commands/ce`
+
 ## 実装ファイル
 
-`aws-cli/commands/billing`
+- `aws-cli/commands/billing` — 月次・日次内訳
+- `aws-cli/commands/ce` — リージョン一覧など CE 汎用
 
 ## 注意
 

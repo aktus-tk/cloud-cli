@@ -12,7 +12,7 @@ ELBv2 / ALB の通信経路の可視化（読み取り専用）
 
 commands:
   ls                           ALB 一覧（Name / DNS / Scheme / VpcId / SecurityGroups）
-  listener <alb-name>          リスナー（Port / Protocol / DefaultActions / Certificates）
+  listener <alb-name>          リスナー（Port / Protocol / DefaultActions / Certificates / Rules: Conditions, Actions）
   tg <alb-name>                ALB に紐づくターゲットグループ
   health <tg-name>             ターゲットグループ名を指定してターゲットのヘルス状態
   rule <listener-arn>          リスナーのルール一覧（describe-rules）
@@ -72,19 +72,66 @@ alb_listener() {
   fi
   local lb_arn
   lb_arn="$(get_alb_arn_by_name "$name")"
-  aws elbv2 describe-listeners --load-balancer-arn "$lb_arn" --output json | jq -r '
-    .Listeners[] |
-    "Listener \(.ListenerArn)",
-    "  Port: \(.Port)  Protocol: \(.Protocol)",
-    "  DefaultActions:",
-    (.DefaultActions | tojson | "    " + .),
-    (if ((.Certificates // []) | length) > 0 then
-      "  Certificates:", (.Certificates | tojson | "    " + .)
-    else
-      "  Certificates: []"
-    end),
-    ""
-  '
+  aws elbv2 describe-listeners --load-balancer-arn "$lb_arn" --output json > /tmp/.alb_listeners.$$.json
+  local nlbarn
+  while IFS= read -r nlbarn; do
+    [[ -z "$nlbarn" ]] && continue
+    echo "Listener $nlbarn"
+    jq -r --arg arn "$nlbarn" '
+      first(.Listeners[] | select(.ListenerArn == $arn)) |
+      "  Port: \(.Port)  Protocol: \(.Protocol)",
+      "  DefaultActions:",
+      (.DefaultActions[] | "    Type: \(.Type)" +
+        (if .TargetGroupArn then " Target: \(.TargetGroupArn)" else "" end) +
+        (if .Order then " Order: \(.Order)" else "" end) +
+        (if .RedirectConfig then
+           " -> \(.RedirectConfig.Protocol):\(.RedirectConfig.Port)\(.RedirectConfig.Path) (\(.RedirectConfig.StatusCode))"
+         else "" end) +
+        (if .FixedResponseConfig then
+           " -> StatusCode:\(.FixedResponseConfig.StatusCode) \(.FixedResponseConfig.ContentType // "")"
+         else "" end) +
+        (if .AuthenticateCognitoConfig then " Cognito:\(.AuthenticateCognitoConfig | tojson)" else "" end) +
+        (if .AuthenticateOidcConfig then " OIDC:\(.AuthenticateOidcConfig.AuthorizationEndpoint // "")" else "" end)
+      ),
+      (if ((.Certificates // []) | length) > 0 then
+        "  Certificates:",
+        (.Certificates[] | "    \(.CertificateArn)" + (if .IsDefault then " (default)" else "" end))
+      else
+        "  Certificates: []"
+      end)
+    ' /tmp/.alb_listeners.$$.json
+    # ルール（Conditions / Actions 詳細）
+    echo "  Rules:"
+    aws elbv2 describe-rules --listener-arn "$nlbarn" --output json | jq -r '
+      .Rules | sort_by(.Priority)[] |
+      "    [Pri:\(.Priority)] \(.RuleArn)" +
+      (if .IsDefault then " (default)" else "" end),
+      (if ((.Conditions // []) | length) > 0 then
+        (.Conditions[] | "      Cond: \(.Field)" +
+          (if .Values then "=" + (.Values | join(",")) else "" end) +
+          (if .HostHeaderConfig then "=\(.HostHeaderConfig.Values | join(","))" else "" end) +
+          (if .PathPatternConfig then "=\(.PathPatternConfig.Values | join(","))" else "" end) +
+          (if .HttpHeaderConfig then "(\(.HttpHeaderConfig.HttpHeaderName))=\(.HttpHeaderConfig.Values | join(","))" else "" end) +
+          (if .QueryStringConfig then "(\(.QueryStringConfig.Values | map(.Key + "=" + .Value) | join(",")))" else "" end) +
+          (if .SourceIpConfig then "=\(.SourceIpConfig.Values | join(","))" else "" end)
+        )
+      else
+        "      Cond: (none)"
+      end),
+      (.Actions[] | "      Act: \(.Type)" +
+        (if .TargetGroupArn then " Target: \(.TargetGroupArn)" else "" end) +
+        (if .Order then " Order: \(.Order)" else "" end) +
+        (if .RedirectConfig then
+           " -> \(.RedirectConfig.Protocol):\(.RedirectConfig.Port)\(.RedirectConfig.Path) (\(.RedirectConfig.StatusCode))"
+         else "" end) +
+        (if .FixedResponseConfig then
+           " -> StatusCode:\(.FixedResponseConfig.StatusCode) \(.FixedResponseConfig.MessageBody // .FixedResponseConfig.ContentType // "")"
+         else "" end)
+      ),
+      ""
+    '
+  done < <(jq -r '.Listeners[].ListenerArn' /tmp/.alb_listeners.$$.json)
+  rm -f /tmp/.alb_listeners.$$.json
 }
 
 alb_tg() {
