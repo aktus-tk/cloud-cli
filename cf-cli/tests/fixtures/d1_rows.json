@@ -1,0 +1,6 @@
+{
+  "result": [
+    {"results": [{"sessionid": "sess-1", "sessionstarttime": "2026-11-30T01:00:00Z", "email": "u@example.com", "devicename": "mac1", "sni": "api2.cursor.sh", "connectionclosereason": "CLIENT_TLS_ERROR"}], "success": true}
+  ],
+  "success": true
+}

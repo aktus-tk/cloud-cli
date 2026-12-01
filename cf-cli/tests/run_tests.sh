@@ -403,6 +403,95 @@ check "analytics unknown command" "unknown analytics command: bogus" "$out"
 out=$(run logs help)
 check "logs help" "cft logs <command>" "$out"
 
+# ---------------------------------------------------------------------------
+# cft d1 (D1 REST API)
+# ---------------------------------------------------------------------------
+
+out=$(run d1 list)
+check "d1 list header"  $'Name\tUUID' "$out"
+check "d1 list row"     "logs-db" "$out"
+
+out=$(run d1 info logs-db)
+check "d1 info name"   "Name:        logs-db" "$out"
+check "d1 info tables" "Num Tables:  2" "$out"
+
+out=$(run d1 tables logs-db)
+check "d1 tables header" $'Table' "$out"
+check "d1 tables row"    "gateway_sessions" "$out"
+
+out=$(run d1 schema logs-db gateway_sessions)
+check "d1 schema header" $'Column\tType' "$out"
+check "d1 schema row"    "sessionid" "$out"
+
+# 読み取り系 SQL はそのまま実行
+out=$(run d1 query logs-db "SELECT count(*) FROM gateway_sessions")
+check "d1 query select" "sess-1" "$out"
+
+# 書き込み系 SQL は --write 無しで拒否
+out=$(run d1 query logs-db "DELETE FROM gateway_sessions" || true)
+check "d1 query refuses write" "refusing non-read-only SQL without --write" "$out"
+
+# --write 付きなら実行 (stub が changes を返す)
+out=$(run d1 query logs-db "DELETE FROM gateway_sessions WHERE sessionstarttime < 'x'" --write)
+check "d1 query write ok" "ok (changes: 3)" "$out"
+
+# --debug: dry-run (実 API を呼ばない)
+out=$(CLOUD_CLI_CURL="$STUB_DIR/curl" CLOUDFLARE_API_TOKEN=test-token PATH="$STUB_DIR:$PATH" \
+  CLOUD_CLI_DEBUG=1 CFT_CACHE_DIR="$PWD/tmp-cache" "$ROOT/bin/cft" d1 query logs-db "SELECT 1")
+check "d1 debug dry-run" "POST /" "$out"
+if [[ "$out" == *"sess-1"* ]]; then
+  fail=$((fail+1)); echo "FAIL: d1 --debug should not execute query"
+else
+  pass=$((pass+1)); echo "ok: d1 --debug dry-run"
+fi
+
+# データベース未指定は明示エラー (ハードコード禁止)
+out=$(run d1 query "SELECT 1" || true)
+check "d1 no db specified" "usage: cft d1 query NAME" "$out"
+
+# ---------------------------------------------------------------------------
+# gateway sessions export / import (Log Explorer → D1) / purge
+# ---------------------------------------------------------------------------
+
+out=$(run gateway sessions export)
+check "sessions export json" '"sessionid"' "$out"
+
+out=$(run gateway sessions import --database logs-db)
+check "sessions import summary" "imported" "$out"
+check "sessions import watermark" "watermark:" "$out"
+
+# データベース未指定は明示エラー
+out=$(run gateway sessions import || true)
+check "sessions import requires db" "--database NAME" "$out"
+
+# purge は既定 dry-run (DELETE 文表示のみ)
+out=$(run gateway sessions purge --database logs-db --older-than-days 90)
+check "sessions purge dry-run" "DELETE FROM gateway_sessions" "$out"
+check "sessions purge hint"    "--write" "$out"
+
+# purge --write で実行
+out=$(run gateway sessions purge --database logs-db --older-than-days 90 --write)
+check "sessions purge write" "ok (changes: 3)" "$out"
+
+# ---------------------------------------------------------------------------
+# gateway tls-errors --db (D1 蓄積ログの集計)
+# ---------------------------------------------------------------------------
+
+out=$(run gateway tls-errors --db logs-db)
+check "tls db header"    $'Device\tUser\tSNI\tTotal\tTLSErrors' "$out"
+check "tls db row"       "api2.cursor.sh" "$out"
+check "tls db rate col"  "ErrorRate%" "$out"
+
+out=$(run gateway tls-errors --db logs-db --summary)
+check "tls db summary day col" $'Day' "$out"
+
+out=$(run gateway tls-errors --db logs-db --json)
+check "tls db json" '"tls_errors": 4' "$out"
+
+# --db 未指定は従来どおり Log Explorer 直照会に委譲
+out=$(run gateway tls-errors)
+check "tls legacy delegate" "cft logs sessions --tls-errors" "$out"
+
 # unknown command
 out=$(run tunnel bogus || true)
 check "unknown subcommand"   "unknown tunnel command: bogus" "$out"

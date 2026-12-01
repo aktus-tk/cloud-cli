@@ -2,13 +2,19 @@
 # cft テスト用の curl stub。実 API を呼ばず fixture JSON を返す。
 url="${@: -1}"
 
-# --data-binary 引数からリクエストボディ (SQL) を取り出す
+# --data-binary / --data 引数からリクエストボディを取り出す
 body=""
 prev=""
 for a in "$@"; do
-  if [[ "$prev" == "--data-binary" ]]; then body="$a"; fi
+  if [[ "$prev" == "--data-binary" || "$prev" == "--data" ]]; then body="$a"; fi
   prev="$a"
 done
+
+# SQL 文の取り出し。Log Explorer は text/plain の @file、D1 は JSON ボディ。
+sql="$(cat "${body#@}" 2>/dev/null || true)"
+if [[ "$body" == \{* ]]; then
+  sql="$(jq -r '.sql // ""' <<<"$body" 2>/dev/null || true)"
+fi
 
 case "$url" in
   */accounts)
@@ -42,7 +48,6 @@ case "$url" in
     cat "$(dirname "$0")/../fixtures/logs_explorer_datasets.json"
     ;;
   */logs/explorer/query/sql)
-    sql="$(cat "${body#@}" 2>/dev/null || true)"
     case "$sql" in
       *zero_trust_network_sessions*)
         case "$sql" in
@@ -81,7 +86,46 @@ case "$url" in
     esac
     ;;
   *)
-    printf '{"success": false, "errors": [{"code": 7003, "message": "stub curl: unknown url: %s"}]}' "$url" >&2
-    exit 1
+    case "$url" in
+      # D1 REST API
+      */d1/database/*/query)
+        case "$sql" in
+          *ingestion_state*)
+            cat "$(dirname "$0")/../fixtures/d1_state_rows.json"
+            ;;
+          *"GROUP BY devicename, email, sni"*)
+            cat "$(dirname "$0")/../fixtures/d1_tls_agg_rows.json"
+            ;;
+          *"INSERT INTO gateway_sessions"*)
+            cat "$(dirname "$0")/../fixtures/d1_exec_changes.json"
+            ;;
+          *"INSERT INTO ingestion_state"*)
+            cat "$(dirname "$0")/../fixtures/d1_exec_changes.json"
+            ;;
+          *"DELETE FROM gateway_sessions"*)
+            cat "$(dirname "$0")/../fixtures/d1_exec_changes.json"
+            ;;
+          *)
+            cat "$(dirname "$0")/../fixtures/d1_rows.json"
+            ;;
+        esac
+        ;;
+      */d1/database/*/tables)
+        cat "$(dirname "$0")/../fixtures/d1_tables.json"
+        ;;
+      */d1/database/*/table/*)
+        cat "$(dirname "$0")/../fixtures/d1_table_schema.json"
+        ;;
+      */d1/database/*)
+        cat "$(dirname "$0")/../fixtures/d1_database_info.json"
+        ;;
+      */d1/database?*)
+        cat "$(dirname "$0")/../fixtures/d1_databases.json"
+        ;;
+      *)
+        printf '{"success": false, "errors": [{"code": 7003, "message": "stub curl: unknown url: %s"}]}' "$url" >&2
+        exit 1
+        ;;
+    esac
     ;;
 esac

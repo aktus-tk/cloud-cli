@@ -41,6 +41,7 @@ if [[ -z "$CMD" ]]; then
   device            Zero Trust 登録デバイスの調査
   gateway           Zero Trust Gateway ルールの調査
   logs              Log Explorer (SQL) ログ照会 (datasets/query/gateway/sessions/access/device/warp/dex/audit)
+  d1                Cloudflare D1 の調査 (list/info/tables/schema/query。書き込みは --write 必須)
   analytics         GraphQL Analytics 集計 (gateway dns/http/network)
   route             Tunnel routes（プライベートネットワーク経路）の調査
   tunnel            Cloudflare Tunnel の調査

@@ -3,6 +3,8 @@ set -e
 
 source "$(dirname "$(readlink -f "$0")")/_lib/cf.sh"
 source "$(dirname "$(readlink -f "$0")")/_lib/log_explorer.sh"
+source "$(dirname "$(readlink -f "$0")")/_lib/d1.sh"
+source "$(dirname "$(readlink -f "$0")")/_lib/gateway_sessions.sh"
 
 cmd=$1
 shift || true
@@ -205,6 +207,112 @@ gateway_sessions() {
   exec "$(dirname "$(readlink -f "$0")")/logs" sessions "$@"
 }
 
+# sessions export: Log Explorer からセッション rows を JSON で取得 (D1 import 用)。
+# 保持期間は契約依存のため、長期分析には import で D1 へ退避する。
+gateway_sessions_export() {
+  GS_LIMIT=50
+  local rest=()
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --limit) le_require_int "$2" "--limit" || return 1; GS_LIMIT="$2"; shift 2 ;;
+      --hours) rest+=("$1" "$2"); shift 2 ;;
+      *) echo "unknown sessions export option: $1" >&2; return 1 ;;
+    esac
+  done
+  local hours=24
+  local -a a=()
+  while [[ ${#rest[@]} -gt 0 ]]; do
+    case "${rest[0]}" in
+      --hours) hours="${rest[1]}"; rest=("${rest[@]:2}") ;;
+      *) rest=("${rest[@]:1}") ;;
+    esac
+  done
+  # ウォーターマーク (ingestion_state) があればその前後を取り直す必要はない。
+  # export は要求期間 [now-hours, now] をそのまま取得する。
+  gs_export "$(cf_iso_hours_ago "$hours")"
+}
+
+# sessions import: Log Explorer → D1 gateway_sessions へ UPSERT (watermark + overlap)。
+gateway_sessions_import() {
+  local db="" hours=168 overlap=1
+  GS_LIMIT=500
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --database) db="$2"; shift 2 ;;
+      --hours) le_require_int "$2" "--hours" || return 1; hours="$2"; shift 2 ;;
+      --overlap-hours) le_require_int "$2" "--overlap-hours" || return 1; overlap="$2"; shift 2 ;;
+      --limit) le_require_int "$2" "--limit" || return 1; GS_LIMIT="$2"; shift 2 ;;
+      *) echo "unknown sessions import option: $1" >&2; return 1 ;;
+    esac
+  done
+  [[ -n "$db" ]] || { echo "sessions import requires --database NAME (see: cft d1 list)" >&2; return 1; }
+  local dbid
+  dbid="$(d1_database_id "$db")" || return 1
+  GS_HOURS="$hours" GS_OVERLAP="$overlap" GS_JSON=0 gs_import "$dbid"
+}
+
+# sessions purge: 保持期間を過ぎた D1 行の削除。既定は DELETE 文の表示のみ (dry-run)。
+gateway_sessions_purge() {
+  local db="" days="" write=0
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --database) db="$2"; shift 2 ;;
+      --older-than-days) le_require_int "$2" "--older-than-days" || return 1; days="$2"; shift 2 ;;
+      --write) write=1; shift ;;
+      *) echo "unknown sessions purge option: $1" >&2; return 1 ;;
+    esac
+  done
+  [[ -n "$db" ]] || { echo "sessions purge requires --database NAME" >&2; return 1; }
+  [[ -n "$days" ]] || { echo "sessions purge requires --older-than-days N" >&2; return 1; }
+  local dbid cutoff sql
+  dbid="$(d1_database_id "$db")" || return 1
+  cutoff="$(cf_iso_hours_ago $((days * 24)))"
+  sql="DELETE FROM $GS_TABLE WHERE sessionstarttime < '$(le_sql_quote "$cutoff")'"
+  if [[ "$write" -ne 1 ]]; then
+    echo "# dry-run: 実行するには --write を付けてください (D1 上の行を物理削除します)"
+    echo "$sql"
+    return 0
+  fi
+  d1_debug_exit "accounts/{id}/d1/database/$db/query (purge older than ${days}d)"
+  d1_exec "$dbid" "$sql"
+}
+
+# tls-errors --db: D1 に蓄積したセッションの TLS エラー集計。
+# --db 未指定は従来どおり cft logs sessions --tls-errors (Log Explorer 直照会) に委譲。
+gateway_tls_errors() {
+  local db=""
+  local -a rest=()
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --db) db="$2"; shift 2 ;;
+      *) rest+=("$1"); shift ;;
+    esac
+  done
+  if [[ -z "$db" ]]; then
+    echo "# tls-errors: 切断理由に TLS を含むセッションのみに絞り込みます (cft logs sessions --tls-errors)" >&2
+    exec "$(dirname "$(readlink -f "$0")")/logs" sessions --tls-errors "${rest[@]}"
+  fi
+  local dbid
+  dbid="$(d1_database_id "$db")" || return 1
+  local hours=24 device="" user="" sni=""
+  GS_SUMMARY=0 GS_JSON=0 GS_CSV=0 GS_LIMIT=50
+  local -a a=()
+  while [[ ${#rest[@]} -gt 0 ]]; do
+    case "${rest[0]}" in
+      --hours) le_require_int "${rest[1]}" "--hours" || return 1; hours="${rest[1]}"; rest=("${rest[@]:2}") ;;
+      --device) device="${rest[1]}"; rest=("${rest[@]:2}") ;;
+      --user) user="${rest[1]}"; rest=("${rest[@]:2}") ;;
+      --sni) sni="${rest[1]}"; rest=("${rest[@]:2}") ;;
+      --summary) GS_SUMMARY=1; rest=("${rest[@]:1}") ;;
+      --json) GS_JSON=1; rest=("${rest[@]:1}") ;;
+      --csv) GS_CSV=1; rest=("${rest[@]:1}") ;;
+      --limit) le_require_int "${rest[1]}" "--limit" || return 1; GS_LIMIT="${rest[1]}"; rest=("${rest[@]:2}") ;;
+      *) echo "unknown tls-errors option: ${rest[0]}" >&2; return 1 ;;
+    esac
+  done
+  GS_HOURS="$hours" GS_DEVICE="$device" GS_USER="$user" GS_SNI="$sni" gs_aggregate "$dbid"
+}
+
 usage() {
   cat <<EOF
 usage: cft gateway <command> [dns|http|network]
@@ -236,18 +344,28 @@ commands:
                       (Log Explorer 契約は不要。dns の Decision は数値コードで
                        block への対応未検証のため --action では絞り込まない。
                        block 判定は cft logs gateway dns --filter resolverdecision=... を使う)
-  sessions          L4 セッションログ。cft logs sessions に委譲 (互換維持)
-                    options:
-                      --sni NAME             SNI で絞り込み (完全一致)
-                      --close-reason REASON  切断理由で絞り込み
-                                             (CLIENT_TLS_ERROR / IDLE_TIMEOUT 等)
-                      --user EMAIL / --device NAME
-                      --hours N / --limit N / --json / --csv / --detail / --summary
-                    ※ Log Explorer で zero_trust_network_sessions dataset を
-                      有効化し、token に Logs Read + Zero Trust PII が必要
+  sessions [export|import|purge]
+                    export: Log Explorer からセッション rows を JSON で取得
+                      options: --hours N (既定 24) / --limit N (既定 50)
+                    import: Log Explorer → D1 へ UPSERT (sessionid 主キーで重複排除。
+                      watermark + overlap で欠損に強い。--database が必須)
+                      options: --database NAME (必須) / --hours N (初回既定 168) /
+                               --overlap-hours N (既定 1) / --limit N (既定 500)
+                      保持方針: D1 は長期蓄積用。削除は purge で明示的に行う
+                    purge: D1 の保持期間過ぎた行の削除 (既定は DELETE 文表示のみ。
+                      --write で実行。不可逆操作のため必ず dry-run で確認する)
+                      options: --database NAME (必須) / --older-than-days N (必須) / --write
+                    引数なし: 旧互換 (cft logs sessions に委譲)
   tls-errors        TLS 関連の切断理由 (接続切断理由に TLS を含む: CLIENT_TLS_ERROR 等)
-                    のセッションのみを表示。cft logs sessions --tls-errors に委譲
-                    (旧実装では TLS error filter が付かない不具合があったため修正)
+                    の集計。
+                    --db NAME 指定時: D1 gateway_sessions に蓄積したログを
+                      device / user / SNI ごとに集計 (--summary で日次 time window 付き)
+                      options: --db NAME / --hours N (既定 24) / --device NAME /
+                               --user EMAIL / --sni NAME / --summary / --limit N /
+                               --json / --csv
+                      ※ 事前に sessions import で D1 へ退避しておくこと
+                    --db 未指定: Log Explorer を直照会 (cft logs sessions --tls-errors
+                      に委譲。保持期間は契約依存。長期分析には --db を使う)
   --json            cf の JSON をそのまま出力
   raw ARGS...       公式 cf CLI にそのまま委譲
 
@@ -258,7 +376,11 @@ examples:
   cft gateway logs http --action block        # 旧互換 (cft analytics gateway http)
   cft gateway http logs --hours 48 --limit 100
   cft gateway sessions --close-reason CLIENT_TLS_ERROR   # cft logs sessions に委譲
-  cft gateway tls-errors --sni api2.cursor.sh            # TLS error のみ表示
+  cft gateway tls-errors --sni api2.cursor.sh            # TLS error のみ表示 (Log Explorer 直照会)
+  cft gateway sessions export --hours 24                 # Log Explorer から JSON 取得
+  cft gateway sessions import --database logs-db         # D1 へ UPSERT (watermark 管理)
+  cft gateway tls-errors --db logs-db --summary --hours 720   # D1 蓄積ログの集計
+  cft gateway sessions purge --database logs-db --older-than-days 90  # DELETE 文表示 (dry-run)
 EOF
 }
 
@@ -279,11 +401,15 @@ case "$cmd" in
     gateway_logs "${1:-http}" "${@:2}"
     ;;
   tls-errors)
-    echo "# tls-errors: 切断理由に TLS を含むセッションのみに絞り込みます (cft logs sessions --tls-errors)" >&2
-    exec "$(dirname "$(readlink -f "$0")")/logs" sessions --tls-errors "$@"
+    gateway_tls_errors "$@"
     ;;
   sessions)
-    gateway_sessions "$@"
+    case "${1:-}" in
+      export) shift; gateway_sessions_export "$@" ;;
+      import) shift; gateway_sessions_import "$@" ;;
+      purge)  shift; gateway_sessions_purge "$@" ;;
+      *)      gateway_sessions "$@" ;;
+    esac
     ;;
   http|dns|network)
     # cft gateway http logs / cft gateway logs http の両方を受け付ける

@@ -720,6 +720,70 @@ cft reuse lists --name tls_dni_dynamic   # リスト名で完全一致フィル�
 cft reuse lists --json / --csv
 ```
 
+#### D1 (`cft d1`)
+
+Cloudflare D1 REST API の薄いラッパー。list / info / tables / schema は読み取り専用。
+SQL 実行 (`query`) は明示的なユーザー操作。書き込み系 SQL (INSERT / UPDATE / DELETE / CREATE
+...) は `--write` フラグが必須 (無い場合はエラー)。
+
+必要権限: API token に `Account -> D1 -> Edit` (query 実行を含む)。
+データベース選択の優先順位: 引数 NAME (名前または UUID) → `CFT_D1_DATABASE` (名前) →
+`CFT_D1_DATABASE_ID` (UUID)。ソースへの ID ハードコードはしない。
+
+```bash
+cft d1 list                              # データベース一覧
+cft d1 info logs-db                      # データベース詳細
+cft d1 tables logs-db                    # テーブル一覧
+cft d1 schema logs-db gateway_sessions   # カラム定義
+cft d1 query logs-db "SELECT count(*) FROM gateway_sessions"
+cft d1 query logs-db "DELETE FROM gateway_sessions WHERE ..." --write   # 書き込みは --write 必須
+cft d1 query logs-db "SELECT 1" --debug  # 実行予定の API 呼び出しのみ表示（実行しない）
+```
+
+#### Gateway セッションログの長期蓄積 (`cft gateway sessions` / `tls-errors --db`)
+
+Log Explorer (`zero_trust_network_sessions`) の保持期間は契約依存 (最大 2 年) のため、
+長期分析用に D1 へ退避できる。データフロー:
+
+```text
+Log Explorer (保持: 契約依存)
+  └─ cft gateway sessions export   … rows を JSON 取得
+  └─ cft gateway sessions import   … D1 gateway_sessions へ UPSERT
+      (sessionid 主キーで重複排除 / watermark + overlap で欠損・再取得に強い)
+  └─ cft gateway tls-errors --db … … D1 蓄積ログの CLIENT_TLS_ERROR 集計
+```
+
+初期スキーマは [`cf-cli/sql/gateway_sessions.sql`](cf-cli/sql/gateway_sessions.sql)
+(gateway_sessions / ingestion_state)。実行は明示的なユーザー操作のみ
+(`cft d1 query --write`、D1 コンソール、wrangler 等)。
+
+必要権限: Log Explorer 取得は `Logs Read` + Zero Trust PII (既存と同じ)。
+D1 は上記 `D1 -> Edit`。
+
+```bash
+cft gateway sessions export --hours 24                  # Log Explorer から JSON 取得
+cft gateway sessions import --database logs-db          # D1 へ UPSERT (watermark 管理)
+cft gateway tls-errors --db logs-db                     # device / user / SNI 別の TLS エラー集計
+cft gateway tls-errors --db logs-db --summary --hours 720  # 日次 time window 付き集計
+cft gateway sessions purge --database logs-db --older-than-days 90   # DELETE 文表示 (dry-run)
+cft gateway sessions purge --database logs-db --older-than-days 90 --write  # 実行 (不可逆)
+```
+
+保持方針:
+
+- D1 は長期蓄積用。生 payload (`raw` 列) を含むが無期限に重複保存はしない
+  (sessionid 主キーの UPSERT で重複排除、import は watermark 差分のみ取得)
+- 保持期間は運用ポリシーで決定する。`purge --older-than-days N` で明示的に削除する
+  (既定 dry-run。`--write` で実行。不可逆操作のため必ず dry-run で SQL を確認する)
+- `ingestion_state` テーブルで watermark (最終取得時刻) を管理。
+  再取得時は watermark から既定 1 時間 (`--overlap-hours`) 巻き戻して取り直すため
+  取り込みの欠損に強い。UPSERT は冪等なので重複は発生しない
+
+既知の制限:
+
+- Log Explorer SQL API にカーソル pagination は無い (LIMIT のみ)。
+  取得件数が `--limit` ちょうどの場合は残りがある可能性があるため、
+  export / import は stderr に警告を出す。import は再度実行すれば watermark から続きを取得できる
 #### その他
 
 ```bash

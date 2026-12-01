@@ -107,6 +107,14 @@ cf_rest_get() {
     "$(cf_api_base)/$1"
 }
 
+# cf_rest_post <path> <json-body> : REST API (POST) を呼び JSON を stdout へ返す。
+# D1 query 等 JSON ボディのエンドポイント用。
+cf_rest_post() {
+  cf_require_token || return 1
+  "$(cf_rest_curl)" -sS -H "Authorization: Bearer ${CLOUDFLARE_API_TOKEN}" \
+    -H "Content-Type: application/json" --data "$2" "$(cf_api_base)/$1"
+}
+
 # cf_account_id : CLOUDFLARE_ACCOUNT_ID があればそれを、無ければ token の
 # アクセスできる最初のアカウント ID を返す。
 cf_account_id() {

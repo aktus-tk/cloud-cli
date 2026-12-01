@@ -1,0 +1,6 @@
+{
+  "result": [
+    {"results": [{"devicename": "mac1", "email": "u@example.com", "sni": "api2.cursor.sh", "day": "2026-11-29", "total_sessions": "12", "tls_errors": "4", "first": "2026-11-29T01:00:00Z", "last": "2026-11-30T00:00:00Z"}], "success": true}
+  ],
+  "success": true
+}

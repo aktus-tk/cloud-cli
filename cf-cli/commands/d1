@@ -1,0 +1,224 @@
+#!/usr/bin/env bash
+set -e
+
+source "$(dirname "$(readlink -f "$0")")/_lib/cf.sh"
+source "$(dirname "$(readlink -f "$0")")/_lib/d1.sh"
+
+cmd=$1
+shift || true
+
+# Cloudflare D1 の調査。読み取り系を既定とし、SQL 実行は明示的なユーザー操作。
+# 書き込み系 SQL (INSERT / UPDATE / DELETE / CREATE ...) は --write が必須。
+
+# 読み取りのみ許可する文の先頭キーワード（--write 無しで実行可能なもの）
+
+d1_check_readonly() {
+  local sql=$1 kw
+  for kw in select with pragma explain; do
+    if [[ "$(printf '%s' "$sql" | tr -d ' \t\n\r' | tr 'A-Z' 'a-z')" == "${kw}"* ]]; then
+      return 0
+    fi
+  done
+  echo "refusing non-read-only SQL without --write (use --write for INSERT / UPDATE / DELETE / CREATE ...)" >&2
+  return 1
+}
+
+d1_as_json=0
+d1_as_csv=0
+
+d1_list() {
+  cf_debug_exit "GET /accounts/{id}/d1/database"
+  local acct json
+  acct="$(cf_account_id)" || return 1
+  json="$(cf_rest_get "accounts/$acct/d1/database?per_page=50")" || return 1
+  if ! jq -e '.success == true' >/dev/null 2>&1 <<<"$json"; then
+    jq -r '.errors[]? | "api error: \(.code // "") \(.message // "")"' <<<"$json" >&2 || true
+    return 1
+  fi
+  if [[ "${D1_JSON:-0}" -eq 1 ]]; then
+    jq -c '.result // []' <<<"$json"
+    return 0
+  fi
+  echo -e "Name\tUUID\tCreated\tFile Size MB"
+  jq -r '(.result // [])[] | [.name, (.uuid // ""), (.created_at // ""),
+    ((.file_size // 0) | tostring)] | @tsv' <<<"$json" | sort | cf_table
+}
+
+d1_info() {
+  local db
+  db="$(d1_database_id "${1:-}")" || return 1
+  cf_debug_exit "GET /accounts/{id}/d1/database/$db"
+  local acct json
+  acct="$(cf_account_id)" || return 1
+  json="$(cf_rest_get "accounts/$acct/d1/database/$db")" || return 1
+  if ! jq -e '.success == true' >/dev/null 2>&1 <<<"$json"; then
+    jq -r '.errors[]? | "api error: \(.code // "") \(.message // "")"' <<<"$json" >&2 || true
+    return 1
+  fi
+  if [[ "${D1_JSON:-0}" -eq 1 ]]; then
+    jq -c '.result // {}' <<<"$json"
+    return 0
+  fi
+  jq -r '(.result // {}) |
+    "Name:        \(.name // "")",
+    "UUID:        \(.uuid // "")",
+    "Created:     \(.created_at // "")",
+    "Version:     \(.version // "")",
+    "Num Tables:  \((.num_tables // 0) | tostring)",
+    "File Size:   \((.file_size // 0) | tostring)",
+    "Running In:  \(.running_in_region // "")"' <<<"$json"
+}
+
+d1_tables() {
+  local db
+  db="$(d1_database_id "${1:-}")" || return 1
+  cf_debug_exit "GET /accounts/{id}/d1/database/$db/tables"
+  local acct json
+  acct="$(cf_account_id)" || return 1
+  json="$(cf_rest_get "accounts/$acct/d1/database/$db/tables")" || return 1
+  if ! jq -e '.success == true' >/dev/null 2>&1 <<<"$json"; then
+    jq -r '.errors[]? | "api error: \(.code // "") \(.message // "")"' <<<"$json" >&2 || true
+    return 1
+  fi
+  if [[ "${D1_JSON:-0}" -eq 1 ]]; then
+    jq -c '.result // []' <<<"$json"
+    return 0
+  fi
+  echo -e "Table"
+  jq -r '(.result // [])[] | [.name] | @tsv' <<<"$json" | sort | cf_table
+}
+
+d1_schema() {
+  local db table
+  db="$(d1_database_id "${1:-}")" || return 1
+  table="${2:-}"
+  [[ -n "$table" ]] || { echo "usage: cft d1 schema NAME TABLE" >&2; return 1; }
+  cf_debug_exit "GET /accounts/{id}/d1/database/$db/table/$table"
+  local acct json
+  acct="$(cf_account_id)" || return 1
+  json="$(cf_rest_get "accounts/$acct/d1/database/$db/table/$table")" || return 1
+  if ! jq -e '.success == true' >/dev/null 2>&1 <<<"$json"; then
+    jq -r '.errors[]? | "api error: \(.code // "") \(.message // "")"' <<<"$json" >&2 || true
+    return 1
+  fi
+  if [[ "${D1_JSON:-0}" -eq 1 ]]; then
+    jq -c '.result // {}' <<<"$json"
+    return 0
+  fi
+  echo -e "Column\tType"
+  jq -r '(.result // {}).columns // [] | .[] | [.name, ([.constraints[]?.type // empty] | join(",")),
+    .type // ""] | @tsv' <<<"$json" | sort | cf_table
+  jq -r '(.result // {}) | select(.info | type == "string") | .info' <<<"$json"
+}
+
+d1_query_cmd() {
+  [[ $# -ge 2 ]] || { echo "usage: cft d1 query NAME \"SQL\"" >&2; return 1; }
+  local db sql
+  db="$(d1_database_id "${1:-}")" || return 1
+  sql="${2:-}"
+  if [[ "${D1_WRITE:-0}" -ne 1 ]]; then
+    d1_check_readonly "$sql" || return 1
+  fi
+  d1_debug_exit "accounts/{id}/d1/database/$db/query sql=$(printf '%s' "$sql" | head -c 60)..."
+  # 書き込み系は d1_exec で実行し changes を報告する
+  if [[ "${D1_WRITE:-0}" -eq 1 ]]; then
+    d1_exec "$db" "$sql"
+    return 0
+  fi
+  local rows
+  rows="$(d1_query "$db" "$sql")" || return 1
+  if [[ "${D1_JSON:-0}" -eq 1 ]]; then
+    printf '%s\n' "$rows"
+    return 0
+  fi
+  if [[ "$(jq 'length' <<<"$rows")" -eq 0 ]]; then
+    echo "(0 rows)" >&2
+    return 0
+  fi
+  if [[ "${D1_CSV:-0}" -eq 1 ]]; then
+    printf '%s\n' "$rows" | jq -r '.[] | [.[] | tostring] | @csv'
+    return 0
+  fi
+  # 動的カラム: 先頭行のキー順に列ヘッダを生成
+  local keys
+  keys="$(jq -r '.[0] | keys_unsorted[]' <<<"$rows" | tr '\n' '\t' | sed 's/\t$//')"
+  echo -e "$keys"
+  printf '%s\n' "$rows" | jq -r '.[] | [.[] | (if type=="array" then join(",") elif type=="object" then tostring else tostring end)] | @tsv' \
+    | cf_table
+}
+
+usage() {
+  cat <<EOF
+usage: cft d1 <command>
+
+Cloudflare D1 の調査（list / info / tables / schema は読み取り専用）。
+SQL 実行 (query) は明示的なユーザー操作。書き込み系 SQL には --write が必須。
+
+commands:
+  list                     データベース一覧 (name, uuid, created, file size)
+  info [NAME]              データベース詳細 (NAME 未指定時は CFT_D1_DATABASE 等)
+  tables [NAME]            テーブル一覧
+  schema NAME TABLE        テーブルのカラム定義
+  query NAME "SQL"         SQL を実行 (既定は読み取り系のみ: SELECT / WITH / PRAGMA / EXPLAIN)
+                           options:
+                             --write    書き込み系 SQL を許可（明示フラグ必須）
+                             --json     rows を JSON で出力
+                             --csv      rows を CSV で出力
+
+database 選択 (優先順位):
+  1. 引数 NAME (名前または UUID)
+  2. 環境変数 CFT_D1_DATABASE (名前)
+  3. 環境変数 CFT_D1_DATABASE_ID (UUID)
+
+必要権限: API token に Account -> D1 -> Edit (query 実行を含む)
+
+examples:
+  cft d1 list
+  cft d1 info logs-db
+  cft d1 tables logs-db
+  cft d1 schema logs-db gateway_sessions
+  cft d1 query logs-db "SELECT count(*) FROM gateway_sessions"
+  cft d1 query logs-db "DELETE FROM gateway_sessions WHERE ..." --write
+EOF
+}
+
+# 共通フラグの解析 (query 以外は NAME 引数を残す)
+D1_JSON=0
+D1_CSV=0
+D1_WRITE=0
+_args=()
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --json) D1_JSON=1; shift ;;
+    --csv)  D1_CSV=1; shift ;;
+    --write) D1_WRITE=1; shift ;;
+    *) _args+=("$1"); shift ;;
+  esac
+done
+set -- "${_args[@]}"
+
+case "$cmd" in
+  ls|list)
+    d1_list
+    ;;
+  info|show)
+    d1_info "${1:-}"
+    ;;
+  tables)
+    d1_tables "${1:-}"
+    ;;
+  schema)
+    d1_schema "${1:-}" "${2:-}"
+    ;;
+  query|sql)
+    d1_query_cmd "$@"
+    ;;
+  help|-h|--help|"")
+    usage
+    ;;
+  *)
+    echo "unknown d1 command: $cmd" >&2
+    usage >&2
+    exit 1
+    ;;
+esac

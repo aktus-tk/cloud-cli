@@ -1,0 +1,6 @@
+{
+  "result": [
+    {"name": "logs-db", "uuid": "db111111-1111-1111-1111-111111111111", "created_at": "2026-11-01T00:00:00Z", "file_size": 5242880}
+  ],
+  "success": true
+}
