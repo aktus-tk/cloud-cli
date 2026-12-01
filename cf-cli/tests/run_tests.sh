@@ -449,6 +449,18 @@ fi
 out=$(run d1 query "SELECT 1" || true)
 check "d1 no db specified" "usage: cft d1 query NAME" "$out"
 
+# GET /tables が非 JSON を返した場合は PRAGMA table_list にフォールバック
+out=$(CLOUD_CLI_CURL="$STUB_DIR/curl" CLOUDFLARE_API_TOKEN=test-token PATH="$STUB_DIR:$PATH" \
+  CFT_CACHE_DIR="$PWD/tmp-cache" CFT_TEST_D1_TABLES=fail "$ROOT/bin/cft" d1 tables logs-db 2>&1)
+check "d1 tables fallback note" "PRAGMA table_list" "$out"
+check "d1 tables fallback row"  "gateway_sessions" "$out"
+
+# GET /table/{name} がエラーの場合は PRAGMA table_info にフォールバック
+out=$(CLOUD_CLI_CURL="$STUB_DIR/curl" CLOUDFLARE_API_TOKEN=test-token PATH="$STUB_DIR:$PATH" \
+  CFT_CACHE_DIR="$PWD/tmp-cache" CFT_TEST_D1_SCHEMA=fail "$ROOT/bin/cft" d1 schema logs-db gateway_sessions 2>&1)
+check "d1 schema fallback note" "PRAGMA table_info" "$out"
+check "d1 schema fallback row"  "sessionid" "$out"
+
 # ---------------------------------------------------------------------------
 # gateway sessions export / import (Log Explorer → D1) / purge
 # ---------------------------------------------------------------------------

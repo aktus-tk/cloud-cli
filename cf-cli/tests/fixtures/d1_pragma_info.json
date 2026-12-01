@@ -1,0 +1,10 @@
+{
+  "result": [
+    {"results": [
+      {"cid": 0, "name": "sessionid", "type": "TEXT", "notnull": 0, "pk": 1},
+      {"cid": 1, "name": "sessionstarttime", "type": "TEXT", "notnull": 1, "pk": 0},
+      {"cid": 2, "name": "sni", "type": "TEXT", "notnull": 0, "pk": 0}
+    ], "success": true}
+  ],
+  "success": true
+}

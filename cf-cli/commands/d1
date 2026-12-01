@@ -32,7 +32,7 @@ d1_list() {
   acct="$(cf_account_id)" || return 1
   json="$(cf_rest_get "accounts/$acct/d1/database?per_page=50")" || return 1
   if ! jq -e '.success == true' >/dev/null 2>&1 <<<"$json"; then
-    jq -r '.errors[]? | "api error: \(.code // "") \(.message // "")"' <<<"$json" >&2 || true
+    d1_api_error "$json"
     return 1
   fi
   if [[ "${D1_JSON:-0}" -eq 1 ]]; then
@@ -52,7 +52,7 @@ d1_info() {
   acct="$(cf_account_id)" || return 1
   json="$(cf_rest_get "accounts/$acct/d1/database/$db")" || return 1
   if ! jq -e '.success == true' >/dev/null 2>&1 <<<"$json"; then
-    jq -r '.errors[]? | "api error: \(.code // "") \(.message // "")"' <<<"$json" >&2 || true
+    d1_api_error "$json"
     return 1
   fi
   if [[ "${D1_JSON:-0}" -eq 1 ]]; then
@@ -77,8 +77,20 @@ d1_tables() {
   acct="$(cf_account_id)" || return 1
   json="$(cf_rest_get "accounts/$acct/d1/database/$db/tables")" || return 1
   if ! jq -e '.success == true' >/dev/null 2>&1 <<<"$json"; then
-    jq -r '.errors[]? | "api error: \(.code // "") \(.message // "")"' <<<"$json" >&2 || true
-    return 1
+    # GET /tables エンドポイントが使えない場合 (非 JSON / エラー) は
+    # 読み取り系 PRAGMA にフォールバックする
+    d1_api_error "$json"
+    echo "# note: falling back to PRAGMA table_list (read-only query)" >&2
+    local rows
+    rows="$(d1_query "$db" "PRAGMA table_list")" || return 1
+    if [[ "${D1_JSON:-0}" -eq 1 ]]; then
+      jq -c '[.[] | select(.name | startswith("sqlite_") | not)]' <<<"$rows"
+      return 0
+    fi
+    echo -e "Table"
+    jq -r '[.[] | select(.name | startswith("sqlite_") | not)] | .[] | [.name] | @tsv' \
+      <<<"$rows" | sort | cf_table
+    return 0
   fi
   if [[ "${D1_JSON:-0}" -eq 1 ]]; then
     jq -c '.result // []' <<<"$json"
@@ -98,8 +110,18 @@ d1_schema() {
   acct="$(cf_account_id)" || return 1
   json="$(cf_rest_get "accounts/$acct/d1/database/$db/table/$table")" || return 1
   if ! jq -e '.success == true' >/dev/null 2>&1 <<<"$json"; then
-    jq -r '.errors[]? | "api error: \(.code // "") \(.message // "")"' <<<"$json" >&2 || true
-    return 1
+    # GET /table/{name} エンドポイントが使えない場合は PRAGMA table_info にフォールバック
+    d1_api_error "$json"
+    echo "# note: falling back to PRAGMA table_info (read-only query)" >&2
+    local rows
+    rows="$(d1_query "$db" "PRAGMA table_info('$(printf '%s' "$table" | sed "s/'/''/g")')")" || return 1
+    if [[ "${D1_JSON:-0}" -eq 1 ]]; then
+      printf '%s\n' "$rows"
+      return 0
+    fi
+    echo -e "Column\tType"
+    jq -r '.[] | [.name, (.type // "")] | @tsv' <<<"$rows" | sort | cf_table
+    return 0
   fi
   if [[ "${D1_JSON:-0}" -eq 1 ]]; then
     jq -c '.result // {}' <<<"$json"

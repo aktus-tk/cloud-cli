@@ -14,6 +14,23 @@ d1_debug_exit() {
   fi
 }
 
+# d1_api_error <json> : API エラーレスポンスを stderr に診断出力する。
+# errors が配列 (オブジェクト配列) / 文字列 / オブジェクトのどれでも壊れない。
+# JSON でないレスポンス (HTML エラー画面等) は生本文を先頭 300 文字で出す。
+d1_api_error() {
+  local out=$1
+  if ! jq -e . >/dev/null 2>&1 <<<"$out"; then
+    echo "api error: non-JSON response (${#out} bytes):" >&2
+    printf '%s\n' "${out:0:300}" >&2
+    return 0
+  fi
+  jq -r '(.errors // .) |
+    (if type == "array" then .[] else . end) |
+    (if type == "object" then "api error: \(.code // "") \(.message // .value // "")"
+     else "api error: \(tostring)" end)' <<<"$out" >&2 2>/dev/null || \
+    printf '%s\n' "${out:0:300}" >&2
+}
+
 # d1_database_id [NAME] : データベース ID を解決する。
 #   優先順位: 第1引数 / CFT_D1_DATABASE_ID (UUID) / CFT_D1_DATABASE (名前)。
 #   名前は GET /accounts/{id}/d1/database から完全一致で解決する。
@@ -36,7 +53,7 @@ d1_database_id() {
   acct="$(cf_account_id)" || return 1
   json="$(cf_rest_get "accounts/$acct/d1/database?per_page=50")" || return 1
   if ! jq -e '.success == true' >/dev/null 2>&1 <<<"$json"; then
-    jq -r '.errors[]? | "api error: \(.code // "") \(.message // "")"' <<<"$json" >&2 || true
+    d1_api_error "$json"
     return 1
   fi
   local id count
@@ -58,11 +75,12 @@ d1_query() {
   body="$(jq -n --arg s "$sql" --argjson p "$params" '{sql: $s, params: $p}')"
   out="$(cf_rest_post "accounts/$acct/d1/database/$db/query" "$body")" || return 1
   if ! jq -e 'type == "object"' >/dev/null 2>&1 <<<"$out"; then
-    echo "unexpected response from D1 query API" >&2
+    echo "unexpected response from D1 query API:" >&2
+    d1_api_error "$out"
     return 1
   fi
   if jq -e '.success == false' >/dev/null 2>&1 <<<"$out"; then
-    jq -r '.errors[]? | "d1 error: \(.code // "") \(.message // "")"' <<<"$out" >&2 || true
+    d1_api_error "$out"
     return 1
   fi
   # 複数文の場合 results が配列。1 文想定なので先頭の results を返す。
@@ -77,7 +95,7 @@ d1_exec() {
   body="$(jq -n --arg s "$sql" '{sql: $s}')"
   out="$(cf_rest_post "accounts/$acct/d1/database/$db/query" "$body")" || return 1
   if ! jq -e '.success == true' >/dev/null 2>&1 <<<"$out"; then
-    jq -r '.errors[]? | "d1 error: \(.code // "") \(.message // "")"' <<<"$out" >&2 || true
+    d1_api_error "$out"
     return 1
   fi
   n="$(jq -r '(.result // [])[0].meta.changes // 0' <<<"$out")"

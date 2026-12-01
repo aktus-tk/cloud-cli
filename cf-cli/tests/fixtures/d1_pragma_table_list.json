@@ -1,0 +1,10 @@
+{
+  "result": [
+    {"results": [
+      {"schema": "main", "name": "gateway_sessions", "type": "table", "ncol": 22},
+      {"schema": "main", "name": "ingestion_state", "type": "table", "ncol": 3},
+      {"schema": "main", "name": "sqlite_sequence", "type": "table", "ncol": 2}
+    ], "success": true}
+  ],
+  "success": true
+}

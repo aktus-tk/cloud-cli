@@ -99,6 +99,12 @@ case "$url" in
           *"INSERT INTO gateway_sessions"*)
             cat "$(dirname "$0")/../fixtures/d1_exec_changes.json"
             ;;
+          *"PRAGMA table_list"*)
+            cat "$(dirname "$0")/../fixtures/d1_pragma_table_list.json"
+            ;;
+          *"PRAGMA table_info"*)
+            cat "$(dirname "$0")/../fixtures/d1_pragma_info.json"
+            ;;
           *"INSERT INTO ingestion_state"*)
             cat "$(dirname "$0")/../fixtures/d1_exec_changes.json"
             ;;
@@ -111,10 +117,16 @@ case "$url" in
         esac
         ;;
       */d1/database/*/tables)
-        cat "$(dirname "$0")/../fixtures/d1_tables.json"
+        case "${CFT_TEST_D1_TABLES:-}" in
+          fail) printf '%s' '<html>502 Bad Gateway</html>' ;;
+          *)    cat "$(dirname "$0")/../fixtures/d1_tables.json" ;;
+        esac
         ;;
       */d1/database/*/table/*)
-        cat "$(dirname "$0")/../fixtures/d1_table_schema.json"
+        case "${CFT_TEST_D1_SCHEMA:-}" in
+          fail) printf '{"success": false, "errors": [{"code": 7000, "message": "stub: schema failure"}]}' ;;
+          *)    cat "$(dirname "$0")/../fixtures/d1_table_schema.json" ;;
+        esac
         ;;
       */d1/database/*)
         cat "$(dirname "$0")/../fixtures/d1_database_info.json"
