@@ -57,6 +57,7 @@ skill / 人間 → cloud-cli → aws / gcloud / tccli → cloud-cli → 整形�
 | `awst` | `aws` | AWS リソースの一覧・詳細・一部変更 |
 | `gcloudt` | `gcloud` / `gsutil` | GCP リソースの一覧・詳細・一部変更 |
 | `tcclit` | `tccli` | Tencent Cloud リソースの一覧・詳細・一部変更 |
+| `slackt` | Slack Web API (Go 実装) | Slack のチャンネル・ユーザー・メッセージ・App Manifest 管理 |
 
 ## インストール
 
@@ -72,7 +73,7 @@ cd ~/github/RHEMS-Japan/cloud-cli
 
 ### 2. `install.sh` の実行
 
-リポジトリ直下の `install.sh` が、`awst` / `gcloudt` / `tcclit` を `~/.local/bin` にシンボリックリンクします（clone 先のパスはスクリプトが自動で解決します。`git pull` で更新がそのまま反映されます）。
+リポジトリ直下の `install.sh` が、`awst` / `gcloudt` / `tcclit` を `~/.local/bin` にシンボリックリンクします（clone 先のパスはスクリプトが自動で解決します。`git pull` で更新がそのまま反映されます）。`slackt` は Go 実装のため、`install.sh` がソースからビルドして `~/.local/bin` にコピーします（Go ツールチェーンが必要）。
 
 ```bash
 chmod +x install.sh
@@ -106,6 +107,7 @@ export PATH="$HOME/.local/bin:$PATH"
 - **GCP**: `gcloud` CLI ([インストールガイド](https://cloud.google.com/sdk/docs/install))
 - **Tencent Cloud**: `tccli` ([インストールガイド](https://cloud.tencent.com/document/product/440/34011))
 - **Cloudflare**: `cf` CLI (v1.0.0-rc.4, 公式 Cloudflare CLI)
+- **Slack**: `slackt` のビルドに Go 1.22 以降 (`slackt` 自体は Slack Web API を直接呼び出すため、公式 CLI は不要)
 
 認証の詳細:
 
@@ -717,6 +719,76 @@ cft api -X POST accounts/$ACCOUNT_ID/logs/explorer/query/sql \
     --type text/plain --body @query.sql           # Logs Explorer SQL 照会
 ```
 
+### Slack CLI (`slackt`)
+
+Slack Web API の薄いラッパー (Go 実装)。公式 CLI (`slack`) や Bot/User token の管理は行わず、
+認証は環境変数・`--token`・Config Token ストアに委ねます。
+
+#### トークン
+
+| 種別 | 前缀 | 指定方法 |
+|---|---|---|
+| Bot token | `xoxb-` | `SLACK_BOT_TOKEN` または `--token` |
+| User token | `xoxp-` | `SLACK_USER_TOKEN` + `--token-type user` |
+| App Configuration Token | `xoxe.xoxp-` | `~/.config/slackt/config-token.json` (0600, 自動 rotate) または `SLACK_CONFIG_TOKEN` + `SLACK_CONFIG_REFRESH` |
+
+Config Token (App Manifest API 専用) は **12 時間で失効**します。`slackt` は有効期限の
+5 分前に `tooling.tokens.rotate` で自動更新し、`token` / `refresh_token` の対を
+0600 のファイルへ atomic (temp + rename) に保存します。並行実行時の二重 rotate は
+flock (ロックファイル) で防止します。手動更新は `slackt auth refresh`。
+トークン実値はどの出力にも表示されません。
+
+```bash
+export SLACK_BOT_TOKEN=xoxb-...   # 実値は .envrc (direnv) で管理
+```
+
+#### 認証・ユーザー・チャンネル
+
+```bash
+slackt auth test                        # トークン検証 (team_id, user_id 等を表示)
+slackt channels list --csv              # チャンネル一覧 (pagination 自動)
+slackt channels create ops-alerts --private
+slackt channels members #ops-alerts     # チャンネル名から ID へ自動解決
+slackt users list
+slackt users get takeshita
+```
+
+#### メッセージ
+
+```bash
+slackt messages send --channel C012345 --text "hello"
+slackt messages send --channel ops-alerts --text "hello" --thread-ts 1710000000.000100
+slackt messages update --channel C012345 --ts 1710000000.000100 --text "updated"
+```
+
+#### App Manifest (Config Token 必須)
+
+```bash
+slackt apps export  --app-id A012345
+slackt apps validate --manifest manifest.json --app-id A012345
+slackt apps create  --manifest manifest.json   # oauth_authorize_url の承認は人間がブラウザで行う
+slackt apps update  --manifest manifest.json --app-id A012345
+```
+
+- `manifest` は JSON のみ対応 (YAML は事前に `yq -o=json` 等で変換)
+- `apps update` の前に `apps export` で差分を確認すること (slack-api Skill のルール)
+- 削除系 (`apps.manifest.delete` 等) は破壊的操作のため提供しない
+
+#### 汎用 API 呼び出し
+
+```bash
+slackt api conversations.info channel=C012345 include_num_members=true
+slackt api chat.postMessage --data-json '{"channel":"C012345","text":"hi"}'
+```
+
+#### 挙動
+
+- `--json`: 生レスポンス JSON をそのまま出力。既定では主要フィールドのみ表示
+- pagination は cursor を自動追跡 (`-n` で最大件数指定可)
+- HTTP 429 は `Retry-After` に従って最大 3 回リトライ
+- `ok:false` は exit code 1 で終了し、エラー名を stderr に出力
+- exit code: `0` 成功 / `1` API エラー / `2` 使い方・設定エラー / `3` トランスポートエラー (ネットワーク・タイムアウト)。トランスポート層の復旧は行わない
+
 ## プロジェクト構造
 
 各ツールは `bin/<name>` が第1引数で `commands/` 以下の実行可能スクリプトを呼び出します。サブコマンドの一覧は各スクリプトの `help` でも確認できます。
@@ -733,10 +805,14 @@ cloud-cli/
 ├── tc-cli/
 │   ├── bin/          # tcclit, tccli（tc-assume 連携）
 │   └── commands/     # cam, cvm, vpc, teo, cdn, ssl, lb
-└── cf-cli/
+├── cf-cli/
     ├── bin/cft
     ├── commands/     # tunnel, route, gateway, logs, analytics, device, user
     └── tests/        # fixture テスト (run_tests.sh)
+└── slack-cli/        # Go 実装 (Go 1.22+)
+    ├── bin/slackt    # launcher (ソース更新時に自動再ビルド)
+    ├── main.go 等    # サブコマンド実装
+    └── internal/slackapi/  # Web API クライアント・Config Token ストア (単体テスト付き)
 ```
 
 Agent がコードを変更する際の規則とディレクトリの詳細は [AGENTS.md](AGENTS.md) を参照してください。

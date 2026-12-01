@@ -9,6 +9,7 @@ usage() {
 Usage: $(basename "$0")
 
 Install awst, gcloudt, gclt, tcclit, and cft into ~/.local/bin as symlinks to this repository.
+slackt (Go implementation) is built from slack-cli/ and copied into ~/.local/bin.
 EOF
 }
 
@@ -54,9 +55,9 @@ is_prior_cloud_cli_link() {
   case "$name" in
     awst) [[ "$target" == *"/aws-cli/bin/awst" ]] ;;
     gcloudt) [[ "$target" == *"/g-cli/bin/gcloudt" ]] ;;
-    gclt) [[ "$target" == *"/glite-cli/bin/gclt" ]] ;;
     tcclit) [[ "$target" == *"/tc-cli/bin/tcclit" ]] ;;
     cft) [[ "$target" == *"/cf-cli/bin/cft" ]] ;;
+    gclt) [[ "$target" == *"/glite-cli/bin/gclt" ]] ;;
     *) return 1 ;;
   esac
 }
@@ -101,9 +102,36 @@ mkdir -p "$BINDIR"
 
 install_link awst aws-cli/bin/awst
 install_link gcloudt g-cli/bin/gcloudt
-install_link gclt glite-cli/bin/gclt
 install_link tcclit tc-cli/bin/tcclit
 install_link cft cf-cli/bin/cft
+install_link gclt glite-cli/bin/gclt
+
+# slackt: Go 実装のため、シンボリックリンクではなくビルドしたバイナリを配置する
+install_slackt() {
+  local src="${REPO_ROOT}/slack-cli"
+  local dest="${BINDIR}/slackt"
+
+  if ! command -v go >/dev/null 2>&1; then
+    echo "install.sh: warning: go not found, skipping slackt" >&2
+    return 0
+  fi
+
+  if [[ -L "$dest" ]] && [[ "$(readlink "$dest")" == *"/slack-cli/bin/slackt" ]]; then
+    rm "$dest"   # 旧 launcher symlink をバイナリへ置き換え
+  fi
+  if [[ -e "$dest" && ! -L "$dest" ]]; then
+    # 既存の非 symlink は更新してよい (cloud-cli 由来のビルド済みバイナリ)
+    :
+  fi
+
+  (cd "$src" && go build -o "$dest" .) || {
+    echo "install.sh: failed to build slackt" >&2
+    exit 1
+  }
+  chmod 755 "$dest"
+}
+
+install_slackt
 
 if ! path_has_bindir; then
   echo "install.sh: warning: ${BINDIR} is not on PATH" >&2
@@ -111,4 +139,4 @@ if ! path_has_bindir; then
   echo '  export PATH="$HOME/.local/bin:$PATH"' >&2
 fi
 
-echo "install.sh: installed awst, gcloudt, gclt, tcclit, cft into ${BINDIR}"
+echo "install.sh: installed awst, gcloudt, tcclit, cft and slackt into ${BINDIR}"

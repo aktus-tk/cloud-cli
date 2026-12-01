@@ -1,0 +1,35 @@
+#!/usr/bin/env bash
+# slackt — Slack Web API wrapper CLI (cloud-cli).
+# Go ソースをビルドして実行する薄い launcher。Go が無い場合は既存バイナリを使う。
+set -eo pipefail
+
+real="$(readlink -f "$0")"
+HERE="$(dirname "$real")"          # slack-cli/bin
+SRC="$(dirname "$HERE")"           # slack-cli/
+BIN="$HERE/.slackt"
+
+need_build=0
+if [ ! -x "$BIN" ]; then
+  need_build=1
+elif command -v go >/dev/null 2>&1; then
+  # ソースがバイナリより新しければ再ビルド
+  if [ -n "$(find "$SRC" -name '*.go' -newer "$BIN" -print -quit 2>/dev/null)" ]; then
+    need_build=1
+  fi
+fi
+
+if [ "$need_build" -eq 1 ]; then
+  if command -v go >/dev/null 2>&1; then
+    (cd "$SRC" && go build -o "$BIN" .) || {
+      echo "slackt: go build failed" >&2
+      exit 2
+    }
+  elif [ -x "$BIN" ]; then
+    : # 既存バイナリで継続
+  else
+    echo "slackt: Go toolchain not found and no prebuilt binary at $BIN" >&2
+    exit 2
+  fi
+fi
+
+exec "$BIN" "$@"
