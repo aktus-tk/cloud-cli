@@ -422,7 +422,6 @@ check "d1 tables row"    "gateway_sessions" "$out"
 out=$(run d1 schema logs-db gateway_sessions)
 check "d1 schema header" $'Column\tType' "$out"
 check "d1 schema row"    "sessionid" "$out"
-
 # 読み取り系 SQL はそのまま実行
 out=$(run d1 query logs-db "SELECT count(*) FROM gateway_sessions")
 check "d1 query select" "sess-1" "$out"
@@ -449,17 +448,19 @@ fi
 out=$(run d1 query "SELECT 1" || true)
 check "d1 no db specified" "usage: cft d1 query NAME" "$out"
 
-# GET /tables が非 JSON を返した場合は PRAGMA table_list にフォールバック
+# tables / schema は PRAGMA を主経路にする (GET /tables は一部アカウントで
+# Route not found のため)。debug 表示で確認
 out=$(CLOUD_CLI_CURL="$STUB_DIR/curl" CLOUDFLARE_API_TOKEN=test-token PATH="$STUB_DIR:$PATH" \
-  CFT_CACHE_DIR="$PWD/tmp-cache" CFT_TEST_D1_TABLES=fail "$ROOT/bin/cft" d1 tables logs-db 2>&1)
-check "d1 tables fallback note" "PRAGMA table_list" "$out"
-check "d1 tables fallback row"  "gateway_sessions" "$out"
+  CLOUD_CLI_DEBUG=1 CFT_CACHE_DIR="$PWD/tmp-cache" "$ROOT/bin/cft" d1 tables logs-db)
+check "d1 tables debug pragma" "PRAGMA table_list" "$out"
 
-# GET /table/{name} がエラーの場合は PRAGMA table_info にフォールバック
 out=$(CLOUD_CLI_CURL="$STUB_DIR/curl" CLOUDFLARE_API_TOKEN=test-token PATH="$STUB_DIR:$PATH" \
-  CFT_CACHE_DIR="$PWD/tmp-cache" CFT_TEST_D1_SCHEMA=fail "$ROOT/bin/cft" d1 schema logs-db gateway_sessions 2>&1)
-check "d1 schema fallback note" "PRAGMA table_info" "$out"
-check "d1 schema fallback row"  "sessionid" "$out"
+  CLOUD_CLI_DEBUG=1 CFT_CACHE_DIR="$PWD/tmp-cache" "$ROOT/bin/cft" d1 schema logs-db gateway_sessions)
+check "d1 schema debug pragma" "PRAGMA table_info" "$out"
+
+# 存在しないテーブルは空でなく明示メッセージ
+out=$(run d1 schema logs-db no_such_table)
+check "d1 schema no table" "no table or no columns: no_such_table" "$out"
 
 # ---------------------------------------------------------------------------
 # gateway sessions export / import (Log Explorer → D1) / purge
