@@ -709,6 +709,17 @@ cft analytics gateway http --action block --hours 48 --limit 100
 (SQL `resolverdecision` 文字列) を優先する。API token に Account Analytics Read
 権限が必要 (Log Explorer 契約は不要)。
 
+#### 再利用可能なコンポーネント (`cft reuse`)
+
+Rules Lists（IP / ホストリスト。Gateway・WAF ルールで参照）の調査。REST API 直接照会のため
+`CLOUDFLARE_API_TOKEN` が必要。
+
+```bash
+cft reuse lists                          # リスト一覧 (name, kind, items, id, description)
+cft reuse lists --name tls_dni_dynamic   # リスト名で完全一致フィルタ
+cft reuse lists --json / --csv
+```
+
 #### その他
 
 ```bash

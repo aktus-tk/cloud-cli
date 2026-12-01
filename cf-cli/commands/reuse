@@ -1,0 +1,91 @@
+#!/usr/bin/env bash
+set -e
+
+source "$(dirname "$(readlink -f "$0")")/_lib/cf.sh"
+
+cmd=$1
+shift || true
+
+# 再利用可能なコンポーネント (Rules Lists など) の調査 (読み取り専用)
+
+# Rules Lists 一覧 (Gateway / WAF ルールで再利用する IP / ホストリスト)
+# cf CLI が list 系コマンドを公開していないため REST API を直接照会する。
+reuse_lists() {
+  local name="" as_json=0 as_csv=0
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --name) name="$2"; shift 2 ;;
+      --json) as_json=1; shift ;;
+      --csv) as_csv=1; shift ;;
+      *) echo "unknown reuse lists option: $1" >&2; exit 1 ;;
+    esac
+  done
+  local acct
+  acct="$(cf_account_id)" || exit 1
+  [[ -n "$acct" ]] || { echo "could not resolve account id (set CLOUDFLARE_ACCOUNT_ID)" >&2; exit 1; }
+  cf_debug_exit "GET accounts/${acct}/rules/lists"
+  local out
+  out="$(cf_rest_get "accounts/${acct}/rules/lists")"
+  local filter='.result // []'
+  if [[ -n "$name" ]]; then
+    filter="$(printf '%s' "$filter" | jq -c --arg n "$name" '[.[] | select(.name == $n)]')"
+    if [[ "$(jq 'length' <<<"$filter")" -eq 0 ]]; then
+      echo "no list: $name" >&2
+      exit 1
+    fi
+  fi
+  if [[ "$as_json" -eq 1 ]]; then
+    printf '%s\n' "$filter" | jq -c '.'
+    return 0
+  fi
+  if [[ "$as_csv" -eq 1 ]]; then
+    printf '%s\n' "$filter" | jq -r '.[] | [.name, .kind, (.num_items // 0), .id, (.description // "")] | @csv'
+    return 0
+  fi
+  echo -e "Name\tKind\tItems\tID\tDescription"
+  printf '%s\n' "$filter" | jq -r '
+    .[]
+    | [
+        (.name // ""),
+        (.kind // ""),
+        ((.num_items // 0) | tostring),
+        (.id // ""),
+        (.description // "")
+      ]
+    | @tsv
+  ' | sort | cf_table
+}
+
+usage() {
+  cat <<EOF
+usage: cft reuse <command>
+
+再利用可能なコンポーネントの調査（読み取り専用）
+
+commands:
+  lists             Rules Lists 一覧（IP / ホストリスト。Gateway・WAF ルールで参照）
+                    (GET accounts/\$ACCOUNT_ID/rules/lists)
+                    options:
+                      --name N    リスト名で完全一致フィルタ
+                      --json      JSON で出力
+                      --csv       CSV で出力
+
+examples:
+  cft reuse lists
+  cft reuse lists --name tls_dni_dynamic
+EOF
+}
+
+case "$cmd" in
+  ls|lists|list)
+    reuse_lists "$@"
+    ;;
+  help|-h|--help|"")
+    usage
+    ;;
+  *)
+    echo "unknown reuse command: $cmd" >&2
+    usage >&2
+    exit 1
+    ;;
+esac

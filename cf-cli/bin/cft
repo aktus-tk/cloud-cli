@@ -45,6 +45,7 @@ if [[ -z "$CMD" ]]; then
   route             Tunnel routes（プライベートネットワーク経路）の調査
   tunnel            Cloudflare Tunnel の調査
   user              Zero Trust (Access) ユーザーの調査
+  reuse             再利用可能なコンポーネント (Rules Lists) の調査
   api [-X M] PATH   Cloudflare REST API を直接呼び出す（GET 既定、--body / --type 可）
   raw <args...>     公式 cf CLI にそのまま委譲
 EOF
