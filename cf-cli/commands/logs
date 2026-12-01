@@ -213,7 +213,7 @@ le_sessions_summary() {
     | .[]
     | [.devicename, .sni, (.total_sessions | tostring), (.tls_errors | tostring),
        (.error_rate_pct | tostring), (.first // ""), (.last // "")] | @tsv' \
-    --arg min_rate "${LE_MIN_ERROR_RATE:-}" | cf_table
+    --arg min_rate "${LE_MIN_ERROR_RATE:-}" | le_jst_times | cf_table
   echo "(TLS errors = close reason containing 'TLS'; SQL GROUP BY によるサーバ側集計。母数はエラー絞り込み前の全セッション)" >&2
 }
 

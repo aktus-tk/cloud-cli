@@ -373,6 +373,22 @@ le_output_rows() {
   le_render_table "$rows" "$spec"
 }
 
+# le_jst_times : 行内の ISO8601 UTC (末尾 Z) 文字列を JST (+0900) へ変換する。
+# 表・CSV 表示の Time 列を JST で統一するための後処理。--json 出力は素通し（変換しない）。
+le_jst_times() {
+  TZ=Asia/Tokyo awk '
+    {
+      while (match($0, /[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9]Z/)) {
+        t = substr($0, RSTART, RLENGTH)
+        k = t
+        gsub(/[-:T]/, " ", k)
+        sub(/Z$/, "", k)
+        $0 = substr($0, 1, RSTART - 1) strftime("%Y-%m-%dT%H:%M:%S+0900", mktime(k, 1)) substr($0, RSTART + RLENGTH)
+      }
+      print
+    }'
+}
+
 # le_render_table <rows> <spec> : 指定列の表 (--csv 対応) を出力。
 # spec はカンマ区切り "Label:field" (ラベルに空白を含めてよい。カンマとコロンは不可)。
 le_render_table() {
@@ -388,7 +404,8 @@ le_render_table() {
   fields_json="$(printf '%s\n' "${fields[@]}" | jq -R . | jq -s .)"
   if [[ "$LE_CSV" -eq 1 ]]; then
     printf '%s\n' "$rows" | jq -r --argjson fs "$fields_json" \
-      '.[] | [$fs[] as $f | (if .[$f] == null then "" else .[$f] end | tostring)] | @csv'
+      '.[] | [$fs[] as $f | (if .[$f] == null then "" else .[$f] end | tostring)] | @csv' \
+      | le_jst_times
     return 0
   fi
   for label in "${labels[@]}"; do printf '%s\t' "$label"; done
@@ -396,6 +413,7 @@ le_render_table() {
   printf '%s\n' "$rows" | jq -r --argjson fs "$fields_json" \
     '.[] | [$fs[] as $f | (if .[$f] == null then "" else .[$f] end
           | if type == "array" then join(",") elif type == "object" then tostring else tostring end)] | @tsv' \
+    | le_jst_times \
     | cf_table
 }
 
@@ -517,7 +535,8 @@ le_gateway_graphql_table() {
   if [[ "${LE_CSV:-0}" -eq 1 ]]; then
     printf '%s\n' "$rows" | jq -r --arg tf "$target_field" --arg ef "$extra_field" '
       .[] | [.datetime, .email, ((.action // "") | tostring), ((.[$tf]) // "" | tostring),
-             ((.[$ef]) // "" | tostring), ((.count // 0) | tostring)] | @csv'
+             ((.[$ef]) // "" | tostring), ((.count // 0) | tostring)] | @csv' \
+      | le_jst_times
     return 0
   fi
   echo -e "Time\tUser\tAction\tTarget\t${extra_label}\tCount"
@@ -532,5 +551,5 @@ le_gateway_graphql_table() {
         ((.count // 0) | tostring)
       ]
     | @tsv
-  ' | cf_table
+  ' | le_jst_times | cf_table
 }
