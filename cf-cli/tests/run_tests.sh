@@ -60,7 +60,7 @@ out=$(run tunnel status prod-tunnel)
 check "tunnel status"        "Status:    healthy" "$out"
 
 # tunnel --debug (dry-run, stub を実行しない)
-out=$(CLOUD_CLI_CF_BIN=cf PATH="$STUB_DIR:$PATH" CLOUD_CLI_DEBUG=1 "$ROOT/bin/cft" tunnel list)
+out=$(CLOUD_CLI_CF_BIN=cf PATH="$STUB_DIR:$PATH" CLOUD_CLI_DEBUG=1 "$ROOT/bin/cft" tunnel list 2>&1)
 check "tunnel list debug"    "cf tunnels list" "$out"
 if [[ "$out" == *"prod-tunnel"* ]]; then
   fail=$((fail+1)); echo "FAIL: --debug should not execute cf"
@@ -154,7 +154,7 @@ check "gateway logs action"   "block" "$out"
 out=$(run gateway logs http --json)
 check "gateway logs json"     'grok.com/api' "$out"
 
-out=$(CLOUD_CLI_CF_BIN=cf CLOUD_CLI_CURL="$STUB_DIR/curl" CLOUDFLARE_API_TOKEN=test-token PATH="$STUB_DIR:$PATH" CLOUD_CLI_DEBUG=1 "$ROOT/bin/cft" gateway logs http --action block || true)
+out=$(CLOUD_CLI_CF_BIN=cf CLOUD_CLI_CURL="$STUB_DIR/curl" CLOUDFLARE_API_TOKEN=test-token PATH="$STUB_DIR:$PATH" CLOUD_CLI_DEBUG=1 "$ROOT/bin/cft" gateway logs http --action block 2>&1 || true)
 check "gateway logs debug"    "POST /graphql gatewayL7RequestsAdaptiveGroups" "$out"
 
 # gateway sessions (cft logs sessions に委譲)
@@ -315,11 +315,11 @@ else
 fi
 
 # --summary は SQL GROUP BY (サーバ側集計) を使う
-out=$(CLOUD_CLI_CF_BIN=cf CLOUD_CLI_CURL="$STUB_DIR/curl" CLOUDFLARE_API_TOKEN=test-token PATH="$STUB_DIR:$PATH" CLOUD_CLI_DEBUG=1 "$ROOT/bin/cft" logs sessions --summary --hours 48 || true)
+out=$(CLOUD_CLI_CF_BIN=cf CLOUD_CLI_CURL="$STUB_DIR/curl" CLOUDFLARE_API_TOKEN=test-token PATH="$STUB_DIR:$PATH" CLOUD_CLI_DEBUG=1 "$ROOT/bin/cft" logs sessions --summary --hours 48 2>&1 || true)
 check "logs summary sql group by" "GROUP BY devicename" "$out"
 
 # --tls-errors は SQL 側で LIKE '%TLS%' により LIMIT 前に絞り込む
-out=$(CLOUD_CLI_CF_BIN=cf CLOUD_CLI_CURL="$STUB_DIR/curl" CLOUDFLARE_API_TOKEN=test-token PATH="$STUB_DIR:$PATH" CLOUD_CLI_DEBUG=1 "$ROOT/bin/cft" logs sessions --tls-errors --hours 48 || true)
+out=$(CLOUD_CLI_CF_BIN=cf CLOUD_CLI_CURL="$STUB_DIR/curl" CLOUDFLARE_API_TOKEN=test-token PATH="$STUB_DIR:$PATH" CLOUD_CLI_DEBUG=1 "$ROOT/bin/cft" logs sessions --tls-errors --hours 48 2>&1 || true)
 check "logs tls-errors sql like" "connectionclosereason LIKE" "$out"
 
 # graphql dns の --action は決め打ちせず SQL の判定フィールドへ誘導する
@@ -436,7 +436,7 @@ check "d1 query write ok" "ok (changes: 3)" "$out"
 
 # --debug: dry-run (実 API を呼ばない)
 out=$(CLOUD_CLI_CURL="$STUB_DIR/curl" CLOUDFLARE_API_TOKEN=test-token PATH="$STUB_DIR:$PATH" \
-  CLOUD_CLI_DEBUG=1 CFT_CACHE_DIR="$PWD/tmp-cache" "$ROOT/bin/cft" d1 query logs-db "SELECT 1")
+  CLOUD_CLI_DEBUG=1 CFT_CACHE_DIR="$PWD/tmp-cache" "$ROOT/bin/cft" d1 query logs-db "SELECT 1" 2>&1)
 check "d1 debug dry-run" "POST /" "$out"
 if [[ "$out" == *"sess-1"* ]]; then
   fail=$((fail+1)); echo "FAIL: d1 --debug should not execute query"
@@ -451,11 +451,11 @@ check "d1 no db specified" "usage: cft d1 query NAME" "$out"
 # tables / schema は PRAGMA を主経路にする (GET /tables は一部アカウントで
 # Route not found のため)。debug 表示で確認
 out=$(CLOUD_CLI_CURL="$STUB_DIR/curl" CLOUDFLARE_API_TOKEN=test-token PATH="$STUB_DIR:$PATH" \
-  CLOUD_CLI_DEBUG=1 CFT_CACHE_DIR="$PWD/tmp-cache" "$ROOT/bin/cft" d1 tables logs-db)
+  CLOUD_CLI_DEBUG=1 CFT_CACHE_DIR="$PWD/tmp-cache" "$ROOT/bin/cft" d1 tables logs-db 2>&1)
 check "d1 tables debug pragma" "PRAGMA table_list" "$out"
 
 out=$(CLOUD_CLI_CURL="$STUB_DIR/curl" CLOUDFLARE_API_TOKEN=test-token PATH="$STUB_DIR:$PATH" \
-  CLOUD_CLI_DEBUG=1 CFT_CACHE_DIR="$PWD/tmp-cache" "$ROOT/bin/cft" d1 schema logs-db gateway_sessions)
+  CLOUD_CLI_DEBUG=1 CFT_CACHE_DIR="$PWD/tmp-cache" "$ROOT/bin/cft" d1 schema logs-db gateway_sessions 2>&1)
 check "d1 schema debug pragma" "PRAGMA table_info" "$out"
 
 # 存在しないテーブルは空でなく明示メッセージ
@@ -542,7 +542,7 @@ check "tokens list csv"     '"tok-bbbb-2222"' "$out"
 
 # --debug: dry-run (実行しない)
 out=$(CLOUD_CLI_CURL="$STUB_DIR/curl" CLOUDFLARE_API_TOKEN=test-token CLOUDFLARE_ACCOUNT_ID=acct-1 \
-  CLOUD_CLI_DEBUG=1 "$ROOT/bin/cft" tokens list)
+  CLOUD_CLI_DEBUG=1 "$ROOT/bin/cft" tokens list 2>&1)
 check "tokens list debug"   "/accounts/acct-1/tokens" "$out"
 
 # unknown command
@@ -552,6 +552,160 @@ check "tokens unknown"      "unknown tokens command: bogus" "$out"
 # missing get arg
 out=$(run tokens get || true)
 check "tokens get no id"    "token-id required" "$out"
+
+# ---------------------------------------------------------------------------
+# --debug 共通挙動 (位置非依存 / stderr 分離 / 秘密値マスク) とグループ help
+# ---------------------------------------------------------------------------
+
+# debug 専用ヘルパ: stdout と stderr を分離して受け取る
+run_dbg() {
+  local so se rc=0
+  so=$( ( set +e; export CLOUD_CLI_CURL="$STUB_DIR/curl" CLOUDFLARE_API_TOKEN=test-token \
+      CLOUDFLARE_ACCOUNT_ID=acct-1 CFT_CACHE_DIR="$PWD/tmp-cache"; \
+      PATH="$STUB_DIR:$PATH" "$ROOT/bin/cft" "$@" ) 2>/tmp/cft_dbg_stderr.$$ ) || rc=$?
+  se=$(cat /tmp/cft_dbg_stderr.$$); rm -f /tmp/cft_dbg_stderr.$$
+  DBG_STDOUT="$so"; DBG_STDERR="$se"; DBG_RC=$rc
+}
+
+# 末尾指定: cft logs datasets show gateway_dns --debug
+run_dbg logs datasets show gateway_dns --debug
+check "debug trailing stderr"   "GET /accounts/{account_id}/logs/explorer/datasets" "$DBG_STDERR"
+check "debug trailing sql url"  "(show gateway_dns" "$DBG_STDERR"
+check "debug trailing sql body" "show gateway_dns" "$DBG_STDERR"
+if [[ -z "$DBG_STDOUT" ]]; then
+  pass=$((pass+1)); echo "ok: debug keeps stdout clean"
+else
+  fail=$((fail+1)); echo "FAIL: debug polluted stdout: $DBG_STDOUT"
+fi
+if [[ "$DBG_STDOUT$DBG_STDERR" == *"test-token"* || "$DBG_STDOUT$DBG_STDERR" == *"Bearer test"* ]]; then
+  fail=$((fail+1)); echo "FAIL: debug must not leak token value"
+else
+  pass=$((pass+1)); echo "ok: debug masks token value"
+fi
+
+# 先頭指定: cft --debug logs datasets show gateway_dns
+run_dbg --debug logs datasets show gateway_dns
+check "debug leading stderr"    "GET /accounts/{account_id}/logs/explorer/datasets" "$DBG_STDERR"
+[[ -z "$DBG_STDOUT" ]] && { pass=$((pass+1)); echo "ok: debug leading stdout clean"; } \
+  || { fail=$((fail+1)); echo "FAIL: debug leading polluted stdout"; }
+
+# 階層途中指定: cft logs gateway http --debug --hours 2
+run_dbg logs gateway http --debug --hours 2
+check "debug middle stderr"     "gateway_http" "$DBG_STDERR"
+[[ -z "$DBG_STDOUT" ]] && { pass=$((pass+1)); echo "ok: debug middle stdout clean"; } \
+  || { fail=$((fail+1)); echo "FAIL: debug middle polluted stdout"; }
+
+# tokens --debug は GET + path を stderr に出す
+run_dbg tokens list --debug
+check "debug tokens method"     "GET $(printf 'https://api.cloudflare.com/client/v4')/accounts/acct-1/tokens" "$DBG_STDERR"
+run_dbg --debug api -X POST accounts/acct-1/logs/explorer/query/sql
+check "debug api method"        "POST https://api.cloudflare.com/client/v4/accounts/acct-1/logs/explorer/query/sql" "$DBG_STDERR"
+
+# debug では stub に到達しない (実行しない)
+run_dbg --debug d1 query logs-db "SELECT count(*) FROM gateway_sessions"
+check "debug d1 dry-run"        "POST /" "$DBG_STDERR"
+[[ -z "$DBG_STDOUT" ]] && { pass=$((pass+1)); echo "ok: d1 debug stdout clean"; } \
+  || { fail=$((fail+1)); echo "FAIL: d1 debug polluted stdout"; }
+
+# ---------------------------------------------------------------------------
+# グループ省略時は help、暗黙 list は廃止 (明示 list で実行)
+# ---------------------------------------------------------------------------
+
+run_dbg logs datasets
+check "logs datasets bare help"  "usage: cft logs datasets" "$DBG_STDOUT"
+run_dbg analytics gateway
+check "analytics gateway bare help" "usage: cft analytics gateway" "$DBG_STDOUT"
+run_dbg gateway logs
+check "gateway logs bare usage"  "usage: cft gateway logs <http|dns|network>" "$DBG_STDERR"
+if [[ "$DBG_RC" -ne 0 ]]; then
+  pass=$((pass+1)); echo "ok: gateway logs bare exits non-zero"
+else
+  fail=$((fail+1)); echo "FAIL: gateway logs bare should exit non-zero"
+fi
+run_dbg gateway dns || true
+check "gateway dns bare usage"   "usage: cft gateway dns list" "$DBG_STDERR"
+if [[ "$DBG_RC" -ne 0 ]]; then
+  pass=$((pass+1)); echo "ok: gateway dns bare exits non-zero"
+else
+  fail=$((fail+1)); echo "FAIL: gateway dns bare should exit non-zero"
+fi
+
+# 明示 list は従来どおり動く
+out=$(run logs datasets list)
+check "logs datasets explicit list" $'Dataset\tDatasetID' "$out"
+out=$(run gateway dns list)
+check "gateway dns explicit list"   "[4] block-security-cats" "$out"
+
+# 未知サブコマンドはエラー + help (非ゼロ)
+run_dbg logs datasets bogus
+check "logs datasets unknown err"  "unknown datasets subcommand: bogus" "$DBG_STDERR"
+if [[ "$DBG_RC" -ne 0 ]]; then
+  pass=$((pass+1)); echo "ok: unknown datasets subcommand exits non-zero"
+else
+  fail=$((fail+1)); echo "FAIL: unknown datasets subcommand should exit non-zero"
+fi
+run_dbg analytics gateway bogus
+check "analytics gateway unknown err" "unknown gateway dataset: bogus" "$DBG_STDERR"
+
+# ---------------------------------------------------------------------------
+# whoami (認証コンテキストの確認。秘密値は出力しない)
+# ---------------------------------------------------------------------------
+
+out=$(run whoami)
+check "whoami auth method"   "Auth Method:  API token" "$out"
+check "whoami auth source"   "env CLOUDFLARE_API_TOKEN" "$out"
+check "whoami account"       "Account Name: test-account" "$out"
+check "whoami token status"  "Token Status: active" "$out"
+check "whoami token kind"    "Token Kind:   account" "$out"
+if [[ "$out" == *"test-token"* || "$out" == *"Bearer"* ]]; then
+  fail=$((fail+1)); echo "FAIL: whoami must not leak token value"
+else
+  pass=$((pass+1)); echo "ok: whoami masks token value"
+fi
+
+out=$(run whoami --json)
+check "whoami json status"   '"status": "active"' "$out"
+check "whoami json name"     '"account_name": "test-account"' "$out"
+check "whoami json kind"     '"kind": "account"' "$out"
+if [[ "$out" == *"test-token"* ]]; then
+  fail=$((fail+1)); echo "FAIL: whoami --json must not leak token value"
+else
+  pass=$((pass+1)); echo "ok: whoami --json masks token value"
+fi
+
+# 権限不足は無効トークンと区別する
+out=$(CFT_TEST_WHOAMI=permfail run whoami)
+check "whoami permfail status"  "verify endpoint が権限不足 (code=9109)" "$out"
+if [[ "$out" == *"invalid"* ]]; then
+  fail=$((fail+1)); echo "FAIL: permfail must not be reported as invalid token"
+else
+  pass=$((pass+1)); echo "ok: whoami permfail not conflated with invalid"
+fi
+
+out=$(CFT_TEST_WHOAMI=invalid run whoami)
+check "whoami invalid status"   "invalid (code=1000" "$out"
+
+# debug: dry-run (実行予定 endpoint を stderr へ。stdout は空)
+run_dbg whoami --debug
+check "whoami debug verify"     "tokens/verify" "$DBG_STDERR"
+[[ -z "$DBG_STDOUT" ]] && { pass=$((pass+1)); echo "ok: whoami debug stdout clean"; } \
+  || { fail=$((fail+1)); echo "FAIL: whoami debug polluted stdout"; }
+
+# Account ID 形式チェックの警告
+out=$(CLOUDFLARE_ACCOUNT_ID=not-hex-id run whoami)
+check "whoami bad id warning"   "Account ID 形式が不正" "$out"
+
+# legacy API key (token 無し + key/email): verify 非対応を明示
+out=$( ( set +e; export CLOUD_CLI_CURL="$STUB_DIR/curl" CLOUDFLARE_API_KEY=k CLOUDFLARE_EMAIL=e@x; \
+    PATH="$STUB_DIR:$PATH" "$ROOT/bin/cft" whoami ) 2>&1 )
+check "whoami legacy method"    "Legacy API key" "$out"
+check "whoami legacy status"    "verify 非対応" "$out"
+
+# token も key も無い場合は cf auth プロファイルに委譲 (stub は未ログインを返す)
+out=$( ( set +e; unset CLOUDFLARE_API_TOKEN CLOUDFLARE_API_KEY CLOUDFLARE_EMAIL; \
+    PATH="$STUB_DIR:$PATH" "$ROOT/bin/cft" whoami ) 2>&1 || true )
+check "whoami no env delegates to cf profile" "cf auth profile (OAuth)" "$out"
+check "whoami no env profile error"           "Not logged in" "$out"
 
 # unknown command
 out=$(run tunnel bogus || true)

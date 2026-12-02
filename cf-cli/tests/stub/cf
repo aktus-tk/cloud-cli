@@ -55,6 +55,9 @@ case "$*" in
   "zero-trust access users list")
     cat "$(dirname "$0")/../fixtures/users_list.json"
     ;;
+  "auth whoami")
+    cat "$(dirname "$0")/../fixtures/cf_auth_whoami.json"
+    ;;
   --help*)
     echo "The Cloudflare CLI"
     ;;

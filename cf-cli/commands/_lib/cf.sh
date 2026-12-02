@@ -5,11 +5,12 @@
 CF_BIN="${CLOUD_CLI_CF_BIN:-cf}"
 
 # --debug (CLOUD_CLI_DEBUG=1) 時はネイティブ CLI を実行せず、実行予定コマンドのみ表示する。
-# 秘密情報 (CLOUDFLARE_API_TOKEN 等) は環境変数から読むため表示されない。
+# 診断情報 (HTTP method / path) は stderr へ出力する（stdout / --json を汚染しない）。
+# 秘密情報 (Authorization / API token 値 / Cookie 等) は表示しない。
 # パイプラインの外（関数冒頭）で呼ぶこと。
 cf_debug_exit() {
   if [[ "${CLOUD_CLI_DEBUG:-0}" == "1" ]]; then
-    echo "cf $*"
+    echo "cf $*" >&2
     exit 0
   fi
 }

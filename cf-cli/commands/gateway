@@ -398,7 +398,12 @@ case "$cmd" in
     fi
     ;;
   logs)
-    gateway_logs "${1:-http}" "${@:2}"
+    if [[ -z "${1:-}" ]]; then
+      # http / dns / network の指定は必須（暗黙デフォルトは廃止）
+      echo "usage: cft gateway logs <http|dns|network> [options]" >&2
+      exit 1
+    fi
+    gateway_logs "$1" "${@:2}"
     ;;
   tls-errors)
     gateway_tls_errors "$@"
@@ -415,9 +420,12 @@ case "$cmd" in
     # cft gateway http logs / cft gateway logs http の両方を受け付ける
     if [[ "${1:-}" == "logs" ]]; then
       gateway_logs "$cmd" "${@:2}"
-    elif [[ "$cmd" == "dns" && ( "${1:-}" == "list" || "${1:-}" == "ls" || -z "${1:-}" ) ]]; then
-      # cft gateway dns list / cft gateway dns（逆順も受付）
+    elif [[ "$cmd" == "dns" && "${1:-}" =~ ^(list|ls)$ ]]; then
+      # dns ルール一覧は明示的に list / ls を指定する（暗黙 list は廃止）
       gateway_dns_list "${@:2}"
+    elif [[ "$cmd" == "dns" ]]; then
+      echo "usage: cft gateway dns list [options] (dns ルール一覧は list / ls を明示してください)" >&2
+      exit 1
     else
       gateway_logs "$cmd" "$@"
     fi

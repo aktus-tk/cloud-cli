@@ -228,6 +228,17 @@ le_sessions_tls_errors() {
 }
 
 # ---------------------------------------------------------------------------
+le_datasets_usage() {
+  cat <<'EOF'
+usage: cft logs datasets <list|available|show DATASET>
+
+commands:
+  list              有効化済みデータセット一覧 (dataset_id / enabled 付き)
+  available         利用可能データセット一覧 (設定済み / 利用可能 / 未対応 / 未有効化を区別)
+  show DATASET      データセットの設定詳細 (dataset_id, enabled, 削除保護)
+EOF
+}
+
 # datasets サブコマンド
 # ---------------------------------------------------------------------------
 
@@ -273,6 +284,9 @@ le_datasets_available() {
 le_datasets_show() {
   local ds="${LE_ARGS[0]:-}"
   [[ -n "$ds" ]] || { echo "usage: cft logs datasets show DATASET" >&2; return 1; }
+  # --debug: dry-run。実行予定 API (GET ×2) を stderr に表示して終了する。
+  # le_configured_json はキャッシュ経由のサブシェルで API を呼ぶため、その外で判定する。
+  cf_debug_exit "GET /accounts/{account_id}/logs/explorer/datasets + /datasets/available (show $ds; cache 無効時 2 呼び出し)"
   local conf avail
   conf="$(le_configured_json 2>/dev/null || echo '{"result":[]}')"
   avail="$(le_available_json 2>/dev/null || echo '{"result":[]}')"
@@ -308,6 +322,7 @@ le_datasets_show() {
 le_datasets_fields() {
   local ds="${LE_ARGS[0]:-}"
   [[ -n "$ds" ]] || { echo "usage: cft logs fields DATASET" >&2; return 1; }
+  cf_debug_exit "GET /accounts/{account_id}/logs/explorer/datasets/available (fields $ds)"
   local avail row
   avail="$(le_available_json)" || { echo "could not fetch available datasets" >&2; return 1; }
   row="$(jq -c --arg d "$ds" '[(.result // [])[] | select(.dataset == $d)][0] // empty' <<<"$avail")"
@@ -403,7 +418,12 @@ shift || true
 
 case "$cmd" in
   datasets)
-    sub="${1:-list}"
+    sub="${1:-}"
+    if [[ -z "$sub" ]]; then
+      # サブコマンド必須。一覧は明示的に `cft logs datasets list` で実行する
+      le_datasets_usage
+      exit 0
+    fi
     shift || true
     le_parse_common_opts "$@" || exit 1
     case "$sub" in

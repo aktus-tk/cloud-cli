@@ -47,6 +47,10 @@ fi
 
 cf_require_token
 
+# --debug: dry-run。実行予定の method + path を stderr に表示して終了する。
+# Authorization ヘッダや body の値は表示しない。
+cf_debug_exit "$method $(cf_api_base)/$path"
+
 local_curl() { printf '%s' "${CLOUD_CLI_CURL:-curl}"; }
 
 curl_args=(-sS -H "Authorization: Bearer ${CLOUDFLARE_API_TOKEN}" -X "$method")

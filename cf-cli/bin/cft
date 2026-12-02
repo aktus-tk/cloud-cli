@@ -6,19 +6,27 @@ else
   _bin="$(dirname "$0")"
 fi
 
+# --debug はコマンド名の前後・階層途中のどこに書いても有効（共通処理で剥がして
+# CLOUD_CLI_DEBUG に集約）。raw (cf CLI への全引数委譲) の場合は剥がさない。
 _debug=0
 _args=()
+_parsing_opts=1
 while [[ $# -gt 0 ]]; do
-  case "$1" in
-    --debug)
-      _debug=1
-      shift
-      ;;
-    *)
-      _args+=("$1")
-      shift
-      ;;
-  esac
+  if [[ "$_parsing_opts" -eq 1 ]]; then
+    case "$1" in
+      --debug)
+        _debug=1
+        shift
+        continue
+        ;;
+      raw)
+        # raw 以降は公式 cf CLI への素通し
+        _parsing_opts=0
+        ;;
+    esac
+  fi
+  _args+=("$1")
+  shift
 done
 set -- "${_args[@]}"
 
@@ -33,7 +41,9 @@ if [[ -z "$CMD" ]]; then
   echo "usage: cft [--debug] <command> ..."
   echo
   echo "global options:"
-  echo "  --debug    実行予定の cf コマンドのみ表示（実行しない / dry-run）"
+  echo "  --debug    実行予定の cf / REST API 呼び出しのみ表示（実行しない / dry-run）。"
+  echo "             コマンドの前後・階層途中のどこに指定しても有効。診断情報は stderr に出力し"
+  echo "             stdout / --json は出力しない（Authorization 等の秘密情報は表示しない）"
   echo
   echo "available commands:"
   cat <<'EOF'
@@ -48,6 +58,7 @@ if [[ -z "$CMD" ]]; then
   user              Zero Trust (Access) ユーザーの調査
   reuse             再利用可能なコンポーネント (Rules Lists) の調査
   tokens            API Token の棚卸し (list/get。読み取り専用)
+  whoami            現在の認証コンテキストと接続先 Account の確認 (読み取り専用)
   api [-X M] PATH   Cloudflare REST API を直接呼び出す（GET 既定、--body / --type 可）
   raw <args...>     公式 cf CLI にそのまま委譲
 EOF
@@ -72,8 +83,11 @@ if [[ ! -x "$COMMAND" ]]; then
   exit 1
 fi
 
-# 引数なしなら help
+# 引数なしなら help。ただし whoami のように引数なしで実行が正常なコマンドは除く
 if [[ $# -eq 0 ]]; then
+  if [[ "$CMD" == "whoami" ]]; then
+    exec "$COMMAND"
+  fi
   exec "$COMMAND" help
 else
   exec "$COMMAND" "$@"

@@ -1,0 +1,11 @@
+{
+  "result": {
+    "id": "user-9999",
+    "email": "user@example.com",
+    "first_name": "Test",
+    "last_name": "User"
+  },
+  "success": true,
+  "errors": [],
+  "messages": []
+}

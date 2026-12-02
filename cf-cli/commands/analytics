@@ -49,7 +49,12 @@ shift || true
 
 case "$cmd" in
   gateway)
-    dataset="${1:-http}"
+    dataset="${1:-}"
+    if [[ -z "$dataset" ]]; then
+      # http / dns / network の指定は必須（暗黙デフォルトは廃止）
+      usage
+      exit 0
+    fi
     shift || true
     case "$dataset" in
       http)     target=url;      extra=httpStatusCode; label=Status ;;

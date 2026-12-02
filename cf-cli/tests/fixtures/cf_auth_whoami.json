@@ -1,0 +1,5 @@
+{
+  "authenticated": false,
+  "error": "Not logged in",
+  "profile": { "name": "default", "source": "default", "overridden": false }
+}

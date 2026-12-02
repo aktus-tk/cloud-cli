@@ -601,6 +601,13 @@ tcclit vpc sg show SG_ID_OR_NAME           # 1 つの SG のルール（表形�
 
 公式 `cf` CLI (v1.0.0-rc.4) の薄いラッパー。Cloudflare Tunnel / Zero Trust (Gateway rules, デバイス, ユーザー) の読み取り系調査コマンドを提供する。設定変更は行わない（Terraform 等で管理）。
 
+`--debug` はグローバルオプションで、コマンドの前後・階層途中のどこに指定しても有効
+（例: `cft logs datasets show gateway_dns --debug`）。実行予定の HTTP method / path / SQL 等
+の診断情報を stderr に出力し、API を実行しない（dry-run）。Authorization 等の秘密情報は
+表示せず、stdout / `--json` の出力を汚染しない。
+サブコマンドを持つグループ（`cft logs datasets` 等）は省略時にその階層の help を表示する
+（一覧は明示的に `cft logs datasets list` を実行）。
+
 #### 認証
 
 `cft` は認証情報を保存しない。公式 `cf` CLI に委譲する:
@@ -640,10 +647,11 @@ API 取得失敗時は [公式ドキュメントのカテゴリ ID 表](https://
 表示はポリシー単位の複数行形式で、Scope（identity 条件が空なら All users）、
 Security Categories（ID + 名称）、Traffic、Filters、ID を含む。
 
-`cft gateway logs` は旧互換コマンド（GraphQL 集計。新体系は `cft analytics gateway` /
-`cft logs gateway`）。`cft gateway sessions` は `cft logs sessions` に委譲し、
+`cft gateway logs <http|dns|network>` は旧互換コマンド（GraphQL 集計。新体系は `cft analytics gateway` /
+`cft logs gateway`。http / dns / network の指定は必須）。`cft gateway sessions` は `cft logs sessions` に委譲し、
 `cft gateway tls-errors` は TLS 関連の切断理由（接続切断理由に TLS を含む:
-CLIENT_TLS_ERROR 等）のみに絞り込む。
+CLIENT_TLS_ERROR 等）のみに絞り込む。`cft gateway dns` 一覧は `list` / `ls` を明示する
+（暗黙の一覧表示は廃止）。
 
 #### Zero Trust デバイス・ユーザー
 
@@ -784,6 +792,26 @@ cft gateway sessions purge --database logs-db --older-than-days 90 --write  # �
 - Log Explorer SQL API にカーソル pagination は無い (LIMIT のみ)。
   取得件数が `--limit` ちょうどの場合は残りがある可能性があるため、
   export / import は stderr に警告を出す。import は再度実行すれば watermark から続きを取得できる
+#### 認証コンテキスト (`cft whoami`)
+
+現在の認証コンテキストと接続先 Account の確認（読み取り専用）。
+
+```bash
+cft whoami                  # Auth Method / Account ID (解決元) / Account Name /
+                            # Token 検証結果 (GET /accounts/{id}/tokens/verify または
+                            # GET /user/tokens/verify) / 認証主体
+cft whoami --json
+```
+
+- Token 検証は公式仕様どおりトークン種別ごとの verify endpoint を使用する
+  （アカウントトークン → `/accounts/{account_id}/tokens/verify`、
+  ユーザートークン → `/user/tokens/verify`）
+- 権限不足 (code=9109 等) は「無効トークン」と区別して表示する
+- `CLOUDFLARE_ACCOUNT_ID` と GET /accounts の解決結果の不一致や、
+  Account ID 形式 (32 hex) の異常は警告表示する
+- API token の実値・Authorization ヘッダは出力しない（`--json` も同様）
+- `CLOUDFLARE_API_TOKEN` 未設定時は `cf auth whoami` (OAuth プロファイル) に委譲する
+
 #### API Token 棚卸し (`cft tokens`)
 
 Cloudflare API Token の一覧・詳細照会（読み取り専用。作成・更新・削除・ロールアウトは行わない）。

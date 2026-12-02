@@ -7,9 +7,10 @@
 # (query 実行を含む)。Read のみのトークンでは query が 403 になる。
 
 # d1_debug_exit <args...> : --debug 時は実行予定の REST 呼び出しのみ表示して終了する。
+# 診断情報は stderr へ（stdout を汚染しない）。秘密情報は表示しない。
 d1_debug_exit() {
   if [[ "${CLOUD_CLI_DEBUG:-0}" == "1" ]]; then
-    echo "POST /$1 (D1 REST API)"
+    echo "POST /$1 (D1 REST API)" >&2
     exit 0
   fi
 }

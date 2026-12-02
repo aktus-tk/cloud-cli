@@ -244,11 +244,13 @@ le_debug_sql() {
   if [[ "${CLOUD_CLI_DEBUG:-0}" != "1" ]]; then
     return 0
   fi
-  local acct
-  acct="$(cf_account_id)" || exit 1
-  [[ -n "$acct" ]] || { echo "could not resolve account id (set CLOUDFLARE_ACCOUNT_ID)" >&2; exit 1; }
-  cat <<EOF
-curl -sS -H "Authorization: Bearer \${CLOUDFLARE_API_TOKEN}" \\
+  # debug 時は API 呼び出しを一切行わない。アカウント ID は環境変数があれば
+  # 表示し、無ければプレースホルダ（cf_account_id は実 API 呼び出しを伴うため使わない）。
+  local acct="${CLOUDFLARE_ACCOUNT_ID:-{account_id}}"
+  cat >&2 <<EOF
+POST $(cf_api_base)/accounts/$acct/logs/explorer/query/sql
+curl -sS -X POST \\
+  -H "Authorization: Bearer \${CLOUDFLARE_API_TOKEN}" \\
   -H "Content-Type: text/plain" --data-binary @- \\
   "$(cf_api_base)/accounts/$acct/logs/explorer/query/sql" <<'SQL'
 $2

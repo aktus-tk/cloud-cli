@@ -1,0 +1,258 @@
+#!/usr/bin/env bash
+set -e
+
+source "$(dirname "$(readlink -f "$0")")/_lib/cf.sh"
+
+# ---------------------------------------------------------------------------
+# cft whoami : 現在の認証コンテキストと接続先 Account の確認（読み取り専用）。
+# - 秘密値 (API token / Authorization ヘッダ) は一切出力しない
+# - 権限不足 (9109 等) は無効トークンと区別して表示する
+# - Token 検証は公式仕様に従う:
+#     アカウントトークン: GET /accounts/{account_id}/tokens/verify
+#     ユーザートークン:   GET /user/tokens/verify
+# ---------------------------------------------------------------------------
+
+usage() {
+  cat <<'EOF'
+usage: cft whoami [--json]
+
+現在の認証コンテキストと接続先 Account の確認（読み取り専用）。
+
+表示項目:
+  Auth Method / Source   認証方式と設定元 (環境変数名のみ表示。値は出力しない)
+  Account ID             cft が実際に解決した値と解決元 (env / GET /accounts)
+  Account Name           GET /accounts で取得 (権限が無い場合は - と権限不足を表示)
+  Token Kind/ID/Status   Token 検証結果 (GET /accounts/{id}/tokens/verify または
+                         GET /user/tokens/verify。公式仕様どおりトークン種別ごとに使用)
+  User                   認証主体の種類/名称 (権限があれば取得)
+
+注意:
+  - 権限不足 (9109 等) は「無効トークン」と区別して表示する
+  - API token の実値・Authorization ヘッダは出力しない (--json も同様)
+  - CLOUDFLARE_API_TOKEN 未設定時は cf auth プロファイル (cf auth whoami) に委譲する
+
+options:
+  --json     各項目を JSON で出力 (秘密値は含まない)
+  --debug    実行予定の API 呼び出しのみ表示（実行しない）
+
+examples:
+  cft whoami
+  cft whoami --json
+EOF
+}
+
+# ---------------------------------------------------------------------------
+# 引数解析 (--json / --debug / help)。--debug は bin/cft が剥がして CLOUD_CLI_DEBUG へ集約
+# ---------------------------------------------------------------------------
+
+LE_JSON=0
+case "${1:-}" in
+  --json) LE_JSON=1 ;;
+  -h|--help|help) usage; exit 0 ;;
+  "") ;;
+  *) echo "unknown option: $1" >&2; usage >&2; exit 1 ;;
+esac
+shift || true
+[[ $# -eq 0 ]] || { echo "unknown option: $1" >&2; usage >&2; exit 1; }
+
+# REST 応答の成否とエラーコード抽出
+rest_errors() {
+  jq -r '(.errors // [])[]? | "\(.code)\t\(.message)"' <<<"$1"
+}
+
+# 1 つ目のエラーコード
+rest_code() {
+  jq -r '(.errors // [])[0]?.code // ""' <<<"$1"
+}
+
+# cf auth プロファイル (OAuth) 側の表示。REST API token とは別経路。
+whoami_cf_profile() {
+  cf_debug_exit "cf auth whoami (cf auth プロファイル)"
+  local json
+  json="$("$CF_BIN" auth whoami)" || return 1
+  if [[ "$LE_JSON" == 1 ]]; then
+    printf '%s\n' "$json" | jq .
+    return 0
+  fi
+  printf '%s\n' "$json" | jq -r '
+    "Auth Method:  cf auth profile (OAuth)",
+    "Profile:      \(.profile.name // "-")",
+    "Authenticated: \(.authenticated // false)",
+    (if .error then "Error:        \(.error)" else empty end),
+    "Account ID:   - (cf auth プロファイル経由の Account は cf auth whoami の出力を参照)",
+    "Token Status: - (OAuth トークンは REST verify 非対応)"
+  '
+}
+
+
+whoami_rest() {
+  local auth_method="" auth_source="" acct_id="" acct_src="" acct_name=""
+  local token_kind="-" token_id="-" token_status="unknown"
+  local user_info="-"
+  local -a warnings=() notes=()
+
+  if [[ -n "${CLOUDFLARE_API_TOKEN:-}" ]]; then
+    auth_method="API token"
+    auth_source="env CLOUDFLARE_API_TOKEN"
+  elif [[ -n "${CLOUDFLARE_API_KEY:-}" && -n "${CLOUDFLARE_EMAIL:-}" ]]; then
+    auth_method="Legacy API key"
+    auth_source="env CLOUDFLARE_API_KEY + CLOUDFLARE_EMAIL"
+    notes+=("legacy API key は token verify endpoint 非対応 (Token Status は unknown)")
+  else
+    echo "no authentication configured (CLOUDFLARE_API_TOKEN / CLOUDFLARE_API_KEY+CLOUDFLARE_EMAIL 未設定)" >&2
+    exit 1
+  fi
+
+  # Account ID 解決
+  if [[ -n "${CLOUDFLARE_ACCOUNT_ID:-}" ]]; then
+    acct_id="$CLOUDFLARE_ACCOUNT_ID"
+    acct_src="env CLOUDFLARE_ACCOUNT_ID"
+  else
+    acct_src="(未設定: GET /accounts の最初のアカウント)"
+  fi
+
+  # GET /accounts : Account 名取得 + env 値との不一致チェック
+  local accounts_json accounts_err_code="" accounts_list
+  cf_debug_exit "GET $(cf_api_base)/accounts"
+  accounts_json="$(cf_rest_get "accounts")" || accounts_json='{"success":false}'
+  if [[ "$(jq -r 'if .success == false then "false" else "true" end' <<<"$accounts_json")" == "false" ]]; then
+    accounts_err_code="$(rest_code "$accounts_json")"
+    notes+=("GET /accounts が権限不足で失敗 (code=${accounts_err_code:-unknown}): Account Name / 一致確認は不可")
+    accounts_json=""
+  fi
+
+  if [[ -n "$accounts_json" ]]; then
+    if [[ -z "$acct_id" ]]; then
+      acct_id="$(jq -r '.result[0].id // empty' <<<"$accounts_json")"
+      acct_src="resolved (GET /accounts の最初のアカウント)"
+    fi
+    acct_name="$(jq -r --arg id "$acct_id" \
+      '(.result // [])[] | select(.id == $id) | .name' <<<"$accounts_json" | head -1)"
+    accounts_list="$(jq -r '(.result // [])[] | .id' <<<"$accounts_json")"
+    if [[ -n "${CLOUDFLARE_ACCOUNT_ID:-}" ]] && [[ "$accounts_list" != *"$CLOUDFLARE_ACCOUNT_ID"* ]]; then
+      warnings+=("CLOUDFLARE_ACCOUNT_ID (${CLOUDFLARE_ACCOUNT_ID}) は GET /accounts の一覧に含まれない (別アカウント or 権限外)")
+    fi
+    # 複数アカウントが見える場合は注意喚起
+    local n_accounts
+    n_accounts="$(jq -r '(.result // []) | length' <<<"$accounts_json")"
+    [[ "$n_accounts" -gt 1 ]] && warnings+=("token は ${n_accounts} accounts にアクセス可能。明示したい場合は CLOUDFLARE_ACCOUNT_ID を設定してください")
+  fi
+
+  # Account ID 形式チェック (32 hex)
+  if [[ -n "$acct_id" && ! "$acct_id" =~ ^[0-9a-f]{32}$ ]]; then
+    warnings+=("Account ID 形式が不正の可能性: ${acct_id} (32 文字の 16 進数でない)")
+  fi
+
+  # Token verify (account → user の順に試行。公式仕様: 種別ごとに endpoint が異なる)
+  local av_json="" uv_json="" av_err="" uv_err="" av_code="" uv_code=""
+  if [[ "$auth_method" == "API token" && -n "$acct_id" ]]; then
+    cf_debug_exit "GET $(cf_api_base)/accounts/$acct_id/tokens/verify"
+    av_json="$(cf_rest_get "accounts/$acct_id/tokens/verify")" || av_json='{"success":false}'
+    av_err="$(rest_errors "$av_json" | head -1)"
+    av_code="$(rest_code "$av_json")"
+    if [[ "$(jq -r 'if .success == false then "false" else "true" end' <<<"$av_json")" == "true" ]]; then
+      token_kind="account"
+      token_id="$(jq -r '.result.id // "-"' <<<"$av_json")"
+      token_status="$(jq -r '.result.status // "unknown"' <<<"$av_json")"
+    else
+      cf_debug_exit "GET $(cf_api_base)/user/tokens/verify"
+      uv_json="$(cf_rest_get "user/tokens/verify")" || uv_json='{"success":false}'
+      uv_err="$(rest_errors "$uv_json" | head -1)"
+      uv_code="$(rest_code "$uv_json")"
+      if [[ "$(jq -r 'if .success == false then "false" else "true" end' <<<"$uv_json")" == "true" ]]; then
+        token_kind="user"
+        token_id="$(jq -r '.result.id // "-"' <<<"$uv_json")"
+        token_status="$(jq -r '.result.status // "unknown"' <<<"$uv_json")"
+      else
+        # 両方失敗: 権限不足と無効トークンを区別して報告
+        case "$av_code:$uv_code" in
+          9109:*|*:9109)
+            token_status="verify endpoint が権限不足 (code=9109)。トークンの有効性自体は未確認"
+            ;;
+          1000:*)
+            token_status="invalid (code=1000 Invalid API Token)"
+            ;;
+          *)
+            token_status="verify 失敗 (account: code=${av_code:-unknown} / user: code=${uv_code:-unknown})"
+            ;;
+        esac
+        notes+=("account verify: ${av_err:-no error} / user verify: ${uv_err:-no error}")
+      fi
+    fi
+  elif [[ "$auth_method" != "API token" ]]; then
+    token_status="unknown (legacy API key は verify 非対応)"
+  else
+    token_status="unknown (Account ID 未解決のため verify 不可)"
+  fi
+
+  # 認証主体 (user 情報は user token でしか取得できない。権限不足は無効と区別)
+  if [[ "$token_kind" == "user" ]]; then
+    cf_debug_exit "GET $(cf_api_base)/user"
+    local user_json
+    user_json="$(cf_rest_get "user")" || user_json='{"success":false}'
+    if [[ "$(jq -r 'if .success == false then "false" else "true" end' <<<"$user_json")" == "true" ]]; then
+      user_info="$(jq -r '"user \(.result.id // "-") (\(.result.email // .result.first_name // "no-name"))"' <<<"$user_json")"
+    else
+      user_info="- (GET /user が権限不足: code=$(rest_code "$user_json"))"
+    fi
+  elif [[ "$token_kind" == "account" ]]; then
+    user_info="account token (認証主体はアカウントスコープ。GET /user は非適用)"
+  fi
+
+  if [[ "$LE_JSON" == 1 ]]; then
+    jq -n \
+      --arg auth_method "$auth_method" --arg auth_source "$auth_source" \
+      --arg account_id "$acct_id" --arg account_id_source "$acct_src" \
+      --arg account_name "${acct_name:-}" \
+      --arg token_kind "$token_kind" --arg token_id "$token_id" \
+      --arg token_status "$token_status" --arg user "$user_info" \
+      --argjson warnings "$(printf '%s\n' "${warnings[@]:-}" | jq -R . | jq -s 'map(select(length>0))')" \
+      --argjson notes "$(printf '%s\n' "${notes[@]:-}" | jq -R . | jq -s 'map(select(length>0))')" \
+      '{
+        auth_method: $auth_method,
+        auth_source: $auth_source,
+        account_id: (if $account_id == "" then null else $account_id end),
+        account_id_source: $account_id_source,
+        account_name: (if $account_name == "" then null else $account_name end),
+        token: { kind: $token_kind, id: (if $token_id == "-" then null else $token_id end), status: $token_status },
+        user: $user,
+        warnings: $warnings,
+        notes: $notes
+      }'
+    return 0
+  fi
+
+  echo "Auth Method:  $auth_method"
+  echo "Auth Source:  $auth_source"
+  echo "Account ID:   ${acct_id:--} (source: $acct_src)"
+  echo "Account Name: ${acct_name:--}"
+  echo "Token Kind:   $token_kind"
+  echo "Token ID:     $token_id"
+  echo "Token Status: $token_status"
+  echo "User:         $user_info"
+  local w
+  if [[ ${#warnings[@]} -gt 0 ]]; then
+    for w in "${warnings[@]}"; do echo "WARNING:      $w" >&2; done
+  fi
+  for w in "${notes[@]:-}"; do [[ -n "$w" ]] && echo "NOTE:         $w" >&2; done
+  exit 0
+}
+
+# --debug: dry-run。whoami が呼び出す予定のエンドポイント一覧を表示して終了する。
+# (cf_debug_exit は最初の呼び出しで exit するため、一覧を 1 メッセージにまとめる)
+whoami_debug_exit() {
+  local acct="${CLOUDFLARE_ACCOUNT_ID:-{account_id}}"
+  cf_debug_exit "whoami が呼び出す予定の API (秘密情報は表示しない):
+  GET  $(cf_api_base)/accounts                      Account 解決 / Account Name
+  GET  $(cf_api_base)/accounts/$acct/tokens/verify  account token 検証
+  GET  $(cf_api_base)/user/tokens/verify            user token 検証 (account verify 失敗時のみ)
+  GET  $(cf_api_base)/user                          認証主体 (user token 検証成功時のみ)"
+}
+
+if [[ -n "${CLOUDFLARE_API_TOKEN:-}" || ( -n "${CLOUDFLARE_API_KEY:-}" && -n "${CLOUDFLARE_EMAIL:-}" ) ]]; then
+  whoami_debug_exit
+  whoami_rest
+else
+  # 環境変数が無い場合は cf auth プロファイルに委譲
+  whoami_cf_profile
+fi

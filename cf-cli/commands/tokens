@@ -160,11 +160,11 @@ case "$cmd" in
   ls|list)
     # --debug: dry-run。コマンド置換サブシェルの外で表示する（実行予定のみ）。
     if [[ "$scope" == "user" ]]; then
-      cf_debug_exit "curl $(cf_api_base)/user/tokens"
+      cf_debug_exit "GET $(cf_api_base)/user/tokens"
     elif [[ -n "${CLOUDFLARE_ACCOUNT_ID:-}" ]]; then
-      cf_debug_exit "curl $(cf_api_base)/accounts/$CLOUDFLARE_ACCOUNT_ID/tokens"
+      cf_debug_exit "GET $(cf_api_base)/accounts/$CLOUDFLARE_ACCOUNT_ID/tokens"
     else
-      cf_debug_exit "curl $(cf_api_base)/accounts/{account_id}/tokens (未設定時は CLOUDFLARE_ACCOUNT_ID から自動解決)"
+      cf_debug_exit "GET $(cf_api_base)/accounts/{account_id}/tokens (未設定時は CLOUDFLARE_ACCOUNT_ID から自動解決)"
     fi
     if [[ "$LE_JSON" == 1 ]]; then
       rows="$(tokens_list_json "$scope")"

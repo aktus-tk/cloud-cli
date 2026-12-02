@@ -20,6 +20,33 @@ case "$url" in
   */accounts)
     printf '{"result": [{"id": "acct-1", "name": "test-account"}], "success": true}'
     ;;
+  */accounts/*/tokens/verify)
+    # whoami テスト: CFT_TEST_WHOAMI で scenario を切り替える
+    case "${CFT_TEST_WHOAMI:-}" in
+      permfail)
+        printf '{"success": false, "errors": [{"code": 9109, "message": "Unauthorized to access requested resource"}]}'
+        ;;
+      invalid)
+        printf '{"success": false, "errors": [{"code": 1000, "message": "Invalid API Token"}]}'
+        ;;
+      *)
+        cat "$(dirname "$0")/../fixtures/account_tokens_verify.json"
+        ;;
+    esac
+    ;;
+  */user/tokens/verify)
+    case "${CFT_TEST_WHOAMI:-}" in
+      permfail|invalid)
+        printf '{"success": false, "errors": [{"code": 1000, "message": "Invalid API Token"}]}'
+        ;;
+      *)
+        cat "$(dirname "$0")/../fixtures/user_tokens_verify.json"
+        ;;
+    esac
+    ;;
+  */client/v4/user)
+    cat "$(dirname "$0")/../fixtures/user_info.json"
+    ;;
   *access/logs/access_requests*)
     cat "$(dirname "$0")/../fixtures/access_requests.json"
     ;;
