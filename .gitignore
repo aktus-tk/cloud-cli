@@ -43,6 +43,8 @@ logs/
 .bash_history
 .zsh_history
 
+# cft fixture test cache
+cf-cli/tests/tmp-cache/
 # Test artifacts
 test-output/
 coverage/

@@ -1,0 +1,25 @@
+{
+  "result": {
+    "items": [
+      {
+        "id": "ver-2222",
+        "number": 3,
+        "metadata": {
+          "created_on": "2026-12-02T00:00:00Z",
+          "source": "wrangler",
+          "author_email": "dev@example.com"
+        }
+      },
+      {
+        "id": "ver-1111",
+        "number": 2,
+        "metadata": {
+          "created_on": "2026-12-01T00:00:00Z",
+          "source": "wrangler",
+          "author_email": "dev@example.com"
+        }
+      }
+    ]
+  },
+  "success": true
+}

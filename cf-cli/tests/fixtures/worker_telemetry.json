@@ -1,0 +1,37 @@
+{
+  "result": {
+    "events": {
+      "events": [
+        {
+          "timestamp": 1764633600000,
+          "$metadata": {
+            "level": "error",
+            "message": "sync failed: d1 timeout",
+            "trigger": "scheduled",
+            "service": "tls-dni-worker"
+          },
+          "$workers": {
+            "outcome": "exception",
+            "scriptName": "tls-dni-worker"
+          },
+          "source": { "message": "" }
+        },
+        {
+          "timestamp": 1764637200000,
+          "$metadata": {
+            "level": "info",
+            "message": "sync ok",
+            "trigger": "scheduled",
+            "service": "tls-dni-worker"
+          },
+          "$workers": {
+            "outcome": "ok",
+            "scriptName": "tls-dni-worker"
+          },
+          "source": { "message": "" }
+        }
+      ]
+    }
+  },
+  "success": true
+}

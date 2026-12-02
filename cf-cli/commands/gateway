@@ -273,7 +273,10 @@ gateway_sessions_purge() {
     echo "$sql"
     return 0
   fi
-  d1_debug_exit "accounts/$(cf_debug_acct)/d1/database/$db/query (purge older than ${days}d)"
+  if [[ "${CLOUD_CLI_DEBUG:-0}" == "1" ]]; then
+    d1_query_request "$dbid" "$sql" || return 1
+    cf_rest_dry_run POST "$D1_REQ_PATH" "$D1_REQ_BODY"
+  fi
   d1_exec "$dbid" "$sql"
 }
 

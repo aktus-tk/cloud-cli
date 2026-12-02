@@ -1,0 +1,170 @@
+#!/usr/bin/env bash
+set -e
+
+source "$(dirname "$(readlink -f "$0")")/_lib/cf.sh"
+
+cmd=$1
+shift || true
+
+# Cloudflare Logpush ジョブの調査 (読み取り専用)。
+# - 一覧: GET accounts/$ACCOUNT_ID/logpush/jobs
+# - 詳細: GET accounts/$ACCOUNT_ID/logpush/jobs/{job_id}
+# destination_conf には R2 の認証情報が含まれるため、常にマスクして出力する。
+
+LP_JSON=0
+LP_CSV=0
+
+# destination_conf 内の secret-access-key / access-key-id を伏せる。
+lp_redact_filter='
+  def redact:
+    if type == "string" then
+      sub("secret-access-key=[^&]*"; "secret-access-key=<REDACTED>")
+      | sub("access-key-id=[^&]*"; "access-key-id=<REDACTED>")
+    else . end;
+  if type == "array" then map(.destination_conf |= redact)
+  else .destination_conf |= redact end
+'
+
+logpush_jobs() {
+  local dataset=""
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --dataset) [[ $# -ge 2 ]] || { echo "--dataset requires a value" >&2; return 1; }; dataset="$2"; shift 2 ;;
+      *) echo "unknown logpush jobs option: $1" >&2; return 1 ;;
+    esac
+  done
+  local acct path out rows
+  acct="$(cf_account_id)" || return 1
+  # API は ?dataset= を解釈しない (実測) ため、query を付けずに取得してクライアント側で絞る
+  path="accounts/$acct/logpush/jobs"
+  cf_rest_dry_run GET "$path"
+  out="$(cf_rest_get "$path")" || return 1
+  if [[ "$(jq -r 'if .success == false then "false" else "true" end' <<<"$out")" == "false" ]]; then
+    echo "api error:" >&2
+    jq -r '.errors[]? | "  code=\(.code) \(.message)"' <<<"$out" >&2
+    return 1
+  fi
+  rows="$(jq -c '.result // []' <<<"$out")"
+  if [[ -n "$dataset" ]]; then
+    rows="$(jq -c --arg d "$dataset" '[.[] | select(.dataset == $d)]' <<<"$rows")"
+    if [[ "$(jq 'length' <<<"$rows")" -eq 0 ]]; then
+      echo "no logpush job for dataset: $dataset" >&2
+      return 1
+    fi
+  fi
+  rows="$(printf '%s\n' "$rows" | jq -c "$lp_redact_filter")"
+  if [[ "$LP_JSON" -eq 1 ]]; then
+    printf '%s\n' "$rows" | jq .
+    return 0
+  fi
+  if [[ "$(jq 'length' <<<"$rows")" -eq 0 ]]; then
+    echo "no logpush jobs (query succeeded; 0 records)" >&2
+    return 0
+  fi
+  if [[ "$LP_CSV" -eq 1 ]]; then
+    printf '%s\n' "$rows" | jq -r '.[] | [
+      ((.id // "") | tostring), (.dataset // ""), (.name // ""),
+      ((.enabled // false) | tostring), (.kind // ""), (.frequency // ""),
+      (.last_complete // ""), (.last_error // "")
+    ] | @csv'
+    return 0
+  fi
+  echo -e "ID\tDataset\tName\tEnabled\tKind\tFrequency\tLastComplete\tLastError"
+  printf '%s\n' "$rows" | jq -r '.[] | [
+    ((.id // "") | tostring), (.dataset // ""), (.name // ""),
+    ((.enabled // false) | tostring), (.kind // ""), (.frequency // ""),
+    (.last_complete // ""), (.last_error // "")
+  ] | @tsv' | cf_jst_times | cf_table
+}
+
+logpush_job() {
+  local id=${1:-}
+  [[ -n "$id" ]] || { echo "usage: cft logpush job ID" >&2; return 1; }
+  local acct path out
+  acct="$(cf_account_id)" || return 1
+  path="accounts/$acct/logpush/jobs/$(cf_urlencode "$id")"
+  cf_rest_dry_run GET "$path"
+  out="$(cf_rest_get "$path")" || return 1
+  if [[ "$(jq -r 'if .success == false then "false" else "true" end' <<<"$out")" == "false" ]]; then
+    echo "api error:" >&2
+    jq -r '.errors[]? | "  code=\(.code) \(.message)"' <<<"$out" >&2
+    return 1
+  fi
+  if [[ "$LP_JSON" -eq 1 ]]; then
+    jq -c '.result // {}' <<<"$out" | jq -c "$lp_redact_filter" | jq .
+    return 0
+  fi
+  jq -r '(.result // {}) |
+    "ID:             \((.id // "") | tostring)",
+    "Name:           \(.name // "")",
+    "Dataset:        \(.dataset // "")",
+    "Enabled:        \((.enabled // false) | tostring)",
+    "Kind:           \(.kind // "")",
+    "Frequency:      \(.frequency // "")",
+    "Destination:    \(.destination_conf // "")",
+    "Dest Name:      \(.destination_name // "")",
+    "Filter:         \(.filter // "")",
+    "Created:        \(.time_created // "")",
+    "Last Complete:  \(.last_complete // "")",
+    "Last Error:     \(.last_error // "")",
+    "Error Message:  \(.error_message // "")"' <<<"$out" \
+    | sed -E 's/(secret-access-key=)[^&]*/\1<REDACTED>/g; s/(access-key-id=)[^&]*/\1<REDACTED>/g' \
+    | cf_jst_times
+}
+
+usage() {
+  cat <<EOF
+usage: cft logpush <command>
+
+Cloudflare Logpush ジョブの調査（読み取り専用）。
+
+commands:
+  jobs [--dataset D]   ジョブ一覧 (id, dataset, name, enabled, kind, frequency, last complete/error)
+                       (GET accounts/\$ACCOUNT_ID/logpush/jobs)
+                       --dataset はクライアント側で絞り込む (API は ?dataset= を解釈しない)
+                       options: --json / --csv
+
+  job ID               ジョブ詳細 (destination / filter / output options など)
+                       (GET accounts/\$ACCOUNT_ID/logpush/jobs/{id})
+                       options: --json
+
+common options:
+  --debug              実行予定の API 呼び出しのみ表示（実行しない）
+
+notes:
+  - destination_conf に含まれる secret-access-key / access-key-id は常にマスクする
+  - ジョブの作成・変更は Terraform (tls_auto_dni.tf の cloudflare_logpush_job) で行う
+
+examples:
+  cft logpush jobs
+  cft logpush jobs --dataset zero_trust_network_sessions
+  cft logpush job 2063950
+EOF
+}
+
+_args=()
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --json) LP_JSON=1; shift ;;
+    --csv)  LP_CSV=1; shift ;;
+    *) _args+=("$1"); shift ;;
+  esac
+done
+set -- "${_args[@]+"${_args[@]}"}"
+
+case "$cmd" in
+  jobs|ls|list)
+    logpush_jobs "$@"
+    ;;
+  job|show|get)
+    logpush_job "$@"
+    ;;
+  help|-h|--help|"")
+    usage
+    ;;
+  *)
+    echo "unknown logpush command: $cmd" >&2
+    usage >&2
+    exit 1
+    ;;
+esac

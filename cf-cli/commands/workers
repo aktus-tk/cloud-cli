@@ -1,0 +1,431 @@
+#!/usr/bin/env bash
+set -e
+
+source "$(dirname "$(readlink -f "$0")")/_lib/cf.sh"
+
+cmd=$1
+shift || true
+
+# Cloudflare Workers の調査 (読み取り専用)。
+# - scripts / settings / schedules (cron) / deployments / versions: Workers REST API
+# - logs: Workers Observability telemetry query (events)
+# - metrics: GraphQL workersInvocationsAdaptive
+# デプロイ・設定変更は行わない (Terraform / wrangler の責務)。
+
+WK_JSON=0
+WK_CSV=0
+
+wk_ok() {
+  local out=$1
+  if [[ "$(jq -r 'if .success == false then "false" else "true" end' <<<"$out")" == "false" ]]; then
+    echo "api error:" >&2
+    jq -r '.errors[]? | "  code=\(.code) \(.message)"' <<<"$out" >&2
+    return 1
+  fi
+}
+
+wk_script_path() {
+  printf 'accounts/%s/workers/scripts/%s' "$(cf_account_id)" "$(cf_urlencode "$1")"
+}
+
+workers_list() {
+  local acct path out rows
+  acct="$(cf_account_id)" || return 1
+  path="accounts/$acct/workers/scripts"
+  cf_rest_dry_run GET "$path"
+  out="$(cf_rest_get "$path")" || return 1
+  wk_ok "$out" || return 1
+  rows="$(jq -c '.result // []' <<<"$out")"
+  if [[ "$WK_JSON" -eq 1 ]]; then
+    printf '%s\n' "$rows" | jq .
+    return 0
+  fi
+  if [[ "$(jq 'length' <<<"$rows")" -eq 0 ]]; then
+    echo "no workers (query succeeded; 0 records)" >&2
+    return 0
+  fi
+  if [[ "$WK_CSV" -eq 1 ]]; then
+    printf '%s\n' "$rows" | jq -r '.[] | [.id, (.created_on // ""), (.modified_on // ""),
+      (.usage_model // ""), ((.handlers // []) | join(",")), ((.routes // []) | length | tostring)] | @csv'
+    return 0
+  fi
+  echo -e "Name\tCreated\tModified\tUsageModel\tHandlers\tRoutes"
+  printf '%s\n' "$rows" | jq -r '.[] | [.id, (.created_on // ""), (.modified_on // ""),
+    (.usage_model // ""), ((.handlers // []) | join(",")), ((.routes // []) | length | tostring)] | @tsv' \
+    | cf_jst_times | sort | cf_table
+}
+
+workers_get() {
+  local name=${1:-}
+  [[ -n "$name" ]] || { echo "usage: cft workers get NAME" >&2; return 1; }
+  local path out
+  path="$(wk_script_path "$name")/settings"
+  cf_rest_dry_run GET "$path"
+  out="$(cf_rest_get "$path")" || return 1
+  wk_ok "$out" || return 1
+  if [[ "$WK_JSON" -eq 1 ]]; then
+    # secret_text / secret_key の値は --json でも出さない
+    jq -c '(.result // {}) | if .bindings then
+      .bindings |= map(if ((.type // "") | test("^secret")) then del(.text) else . end)
+      else . end' <<<"$out"
+    return 0
+  fi
+  jq -r --arg n "$name" '(.result // {}) |
+    "Name:              \($n)",
+    "CompatibilityDate: \(.compatibility_date // "")",
+    "CompatibilityFlags:\((.compatibility_flags // []) | join(","))",
+    "UsageModel:        \(.usage_model // "")",
+    "Placement:         \(.placement.mode // "")",
+    "Logpush:           \((.logpush // false) | tostring)",
+    "TailConsumers:     \(((.tail_consumers // []) | length) | tostring)"' <<<"$out"
+  echo ""
+  echo "Bindings:"
+  echo -e "  Name\tType\tTarget"
+  jq -r '(.result.bindings // [])[] | [
+      (.name // ""),
+      (.type // ""),
+      (if .type == "d1" then (.database_id // .id // "")
+       elif .type == "r2_bucket" then (.bucket_name // "")
+       elif .type == "kv_namespace" then (.namespace_id // "")
+       elif .type == "service" then (.service // "")
+       elif .type == "secret_text" then "-"
+       else "-" end)
+    ] | @tsv' <<<"$out" | cf_table
+}
+
+workers_cron() {
+  local name=${1:-}
+  [[ -n "$name" ]] || { echo "usage: cft workers cron NAME" >&2; return 1; }
+  local path out rows
+  path="$(wk_script_path "$name")/schedules"
+  cf_rest_dry_run GET "$path"
+  out="$(cf_rest_get "$path")" || return 1
+  wk_ok "$out" || return 1
+  rows="$(jq -c '.result.schedules // []' <<<"$out")"
+  if [[ "$WK_JSON" -eq 1 ]]; then
+    printf '%s\n' "$rows" | jq .
+    return 0
+  fi
+  if [[ "$(jq 'length' <<<"$rows")" -eq 0 ]]; then
+    echo "no cron schedules (query succeeded; 0 records)" >&2
+    return 0
+  fi
+  if [[ "$WK_CSV" -eq 1 ]]; then
+    printf '%s\n' "$rows" | jq -r '.[] | [.cron, (.created_on // ""), (.modified_on // "")] | @csv'
+    return 0
+  fi
+  echo -e "Cron\tCreated\tModified"
+  printf '%s\n' "$rows" | jq -r '.[] | [.cron, (.created_on // ""), (.modified_on // "")] | @tsv' \
+    | cf_jst_times | cf_table
+}
+
+workers_deployments() {
+  local name=${1:-}
+  [[ -n "$name" ]] || { echo "usage: cft workers deployments NAME" >&2; return 1; }
+  local path out rows
+  path="$(wk_script_path "$name")/deployments"
+  cf_rest_dry_run GET "$path"
+  out="$(cf_rest_get "$path")" || return 1
+  wk_ok "$out" || return 1
+  rows="$(jq -c '.result.deployments // []' <<<"$out")"
+  if [[ "$WK_JSON" -eq 1 ]]; then
+    printf '%s\n' "$rows" | jq .
+    return 0
+  fi
+  if [[ "$(jq 'length' <<<"$rows")" -eq 0 ]]; then
+    echo "no deployments (query succeeded; 0 records)" >&2
+    return 0
+  fi
+  if [[ "$WK_CSV" -eq 1 ]]; then
+    printf '%s\n' "$rows" | jq -r '.[] | [.id, (.created_on // ""), (.source // ""), (.strategy // ""),
+      (((.versions // []) | map("\(.version_id):\((.percentage // 0) | tostring)%")) | join(","))] | @csv'
+    return 0
+  fi
+  echo -e "ID\tCreated\tSource\tStrategy\tVersions"
+  printf '%s\n' "$rows" | jq -r '.[] | [.id, (.created_on // ""), (.source // ""), (.strategy // ""),
+    (((.versions // []) | map("\(.version_id):\((.percentage // 0) | tostring)%")) | join(","))] | @tsv' \
+    | cf_jst_times | cf_table
+}
+
+workers_versions() {
+  local name=${1:-}
+  [[ -n "$name" ]] || { echo "usage: cft workers versions NAME" >&2; return 1; }
+  local path out rows
+  path="$(wk_script_path "$name")/versions"
+  cf_rest_dry_run GET "$path"
+  out="$(cf_rest_get "$path")" || return 1
+  wk_ok "$out" || return 1
+  rows="$(jq -c '.result.items // []' <<<"$out")"
+  if [[ "$WK_JSON" -eq 1 ]]; then
+    printf '%s\n' "$rows" | jq .
+    return 0
+  fi
+  if [[ "$(jq 'length' <<<"$rows")" -eq 0 ]]; then
+    echo "no versions (query succeeded; 0 records)" >&2
+    return 0
+  fi
+  if [[ "$WK_CSV" -eq 1 ]]; then
+    printf '%s\n' "$rows" | jq -r '.[] | [((.number // 0) | tostring), .id,
+      (.metadata.created_on // ""), (.metadata.source // ""), (.metadata.author_email // "")] | @csv'
+    return 0
+  fi
+  echo -e "Number\tID\tCreated\tSource\tAuthor"
+  printf '%s\n' "$rows" | jq -r '.[] | [((.number // 0) | tostring), .id,
+    (.metadata.created_on // ""), (.metadata.source // ""), (.metadata.author_email // "")] | @tsv' \
+    | cf_jst_times | sort -k1,1nr | cf_table
+}
+
+# workers_logs NAME [--hours N] [--limit N] [--level L] [--search S]
+# Workers Observability telemetry query (view=events)。console.log 等の実行ログを読む。
+workers_logs() {
+  local name=${1:-} hours=1 limit=50 level="" search=""
+  [[ -n "$name" ]] || { echo "usage: cft workers logs NAME [--hours N] [--limit N] [--level L] [--search S]" >&2; return 1; }
+  shift || true
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --hours) [[ $# -ge 2 ]] || { echo "--hours requires a value" >&2; return 1; }
+               [[ "$2" =~ ^[0-9]+$ ]] || { echo "--hours requires a non-negative integer" >&2; return 1; }
+               hours="$2"; shift 2 ;;
+      --limit) [[ $# -ge 2 ]] || { echo "--limit requires a value" >&2; return 1; }
+               [[ "$2" =~ ^[0-9]+$ ]] && [[ "$2" -ge 1 && "$2" -le 2000 ]] \
+                 || { echo "--limit must be 1-2000 (observability API)" >&2; return 1; }
+               limit="$2"; shift 2 ;;
+      --level) [[ $# -ge 2 ]] || { echo "--level requires a value" >&2; return 1; }; level="$2"; shift 2 ;;
+      --search) [[ $# -ge 2 ]] || { echo "--search requires a value" >&2; return 1; }; search="$2"; shift 2 ;;
+      *) echo "unknown workers logs option: $1" >&2; return 1 ;;
+    esac
+  done
+
+  local acct from to body path out
+  acct="$(cf_account_id)" || return 1
+  from=$(( ($(date +%s) - hours * 3600) * 1000 ))
+  to=$(( $(date +%s) * 1000 ))
+  body="$(jq -nc \
+    --arg qid "cft-workers-logs-$$" \
+    --argjson from "$from" --argjson to "$to" --argjson limit "$limit" \
+    --arg name "$name" --arg level "$level" --arg search "$search" '
+    {
+      queryId: $qid,
+      timeframe: {from: $from, to: $to},
+      view: "events",
+      limit: $limit,
+      parameters: {
+        datasets: [],
+        filterCombination: "and",
+        filters: ([
+          {key: "$metadata.service", operation: "eq", type: "string", value: $name}
+        ] + (if $level != "" then [{key: "$metadata.level", operation: "eq", type: "string", value: $level}] else [] end)
+          + (if $search != "" then [{key: "$metadata.message", operation: "includes", type: "string", value: $search}] else [] end))
+      }
+    }')"
+  path="accounts/$acct/workers/observability/telemetry/query"
+  cf_rest_dry_run POST "$path" "$body" application/json
+  out="$(cf_rest_post "$path" "$body")" || return 1
+  wk_ok "$out" || return 1
+
+  local rows
+  rows="$(jq -c '[ (.result.events.events // [])[] | {
+      timestamp: .timestamp,
+      level: (.["$metadata"].level // ""),
+      message: (.["$metadata"].message // .source.message // ""),
+      trigger: (.["$metadata"].trigger // ""),
+      outcome: (.["$workers"].outcome // ""),
+      script: (.["$workers"].scriptName // .["$metadata"].service // "")
+    } ] | sort_by(.timestamp) | reverse' <<<"$out")"
+  if [[ "$WK_JSON" -eq 1 ]]; then
+    printf '%s\n' "$rows" | jq .
+    return 0
+  fi
+  if [[ "$(jq 'length' <<<"$rows")" -eq 0 ]]; then
+    echo "no log events in the last ${hours}h (query succeeded; 0 records)" >&2
+    return 0
+  fi
+  if [[ "$WK_CSV" -eq 1 ]]; then
+    printf '%s\n' "$rows" | jq -r '.[] | [
+      ((.timestamp / 1000 | todate) // ""), .level, .outcome, .trigger,
+      (.message | gsub("\n"; " "))
+    ] | @csv' | cf_jst_times
+    return 0
+  fi
+  echo -e "Time\tLevel\tOutcome\tTrigger\tMessage"
+  printf '%s\n' "$rows" | jq -r '.[] | [
+    ((.timestamp / 1000 | todate) // ""), .level, .outcome, .trigger,
+    (.message | gsub("\n"; " "))
+  ] | @tsv' | cf_jst_times | cf_table
+}
+
+# workers_metrics NAME [--hours N] [--limit N] [--status S]
+# GraphQL workersInvocationsAdaptive (リクエスト数 / エラー数 / subrequest 数)。
+workers_metrics() {
+  local name=${1:-} hours=24 limit=50 status=""
+  [[ -n "$name" ]] || { echo "usage: cft workers metrics NAME [--hours N] [--limit N] [--status S]" >&2; return 1; }
+  shift || true
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --hours) [[ $# -ge 2 ]] || { echo "--hours requires a value" >&2; return 1; }
+               [[ "$2" =~ ^[0-9]+$ ]] || { echo "--hours requires a non-negative integer" >&2; return 1; }
+               hours="$2"; shift 2 ;;
+      --limit) [[ $# -ge 2 ]] || { echo "--limit requires a value" >&2; return 1; }
+               [[ "$2" =~ ^[0-9]+$ ]] || { echo "--limit requires a non-negative integer" >&2; return 1; }
+               limit="$2"; shift 2 ;;
+      --status) [[ $# -ge 2 ]] || { echo "--status requires a value" >&2; return 1; }; status="$2"; shift 2 ;;
+      *) echo "unknown workers metrics option: $1" >&2; return 1 ;;
+    esac
+  done
+
+  local acct since
+  acct="$(cf_account_id)" || return 1
+  since="$(cf_iso_hours_ago "$hours")"
+  local esc_name esc_status
+  esc_name="$(printf '%s' "$name" | sed 's/[\\"]/\\&/g')"
+  esc_status="$(printf '%s' "$status" | sed 's/[\\"]/\\&/g')"
+  local status_clause=""
+  [[ -n "$status" ]] && status_clause=", status: \"${esc_status}\""
+  local query
+  query="{
+  viewer {
+    accounts(filter: {accountTag: \"${acct}\"}) {
+      workersInvocationsAdaptive(limit: ${limit}, filter: {scriptName: \"${esc_name}\", datetime_geq: \"${since}\"${status_clause}}, orderBy: [datetime_DESC]) {
+        sum { requests errors subrequests }
+        dimensions { datetime scriptName status }
+      }
+    }
+  }
+}"
+  cf_graphql_dry_run "$query"
+  local out
+  out="$(cf_graphql "$query")" || return 1
+  local rows
+  rows="$(jq -c '
+    (.errors // []) as $errs
+    | if ($errs | length) > 0 then $errs
+      else ((.data.viewer.accounts[0].workersInvocationsAdaptive // []) | map((.dimensions // {}) + {count: .sum}))
+      end' <<<"$out")"
+  if printf '%s' "$rows" | jq -e 'type == "array" and (.[0].message? != null)' >/dev/null 2>&1; then
+    printf '%s\n' "$rows" | jq -r '.[] | "graphql error: \(.message)"' >&2
+    return 1
+  fi
+  if [[ "$WK_JSON" -eq 1 ]]; then
+    printf '%s\n' "$rows" | jq .
+    return 0
+  fi
+  if [[ "$(jq 'length' <<<"$rows")" -eq 0 ]]; then
+    echo "no invocations in the last ${hours}h (query succeeded; 0 records)" >&2
+    return 0
+  fi
+  if [[ "$WK_CSV" -eq 1 ]]; then
+    printf '%s\n' "$rows" | jq -r '.[] | [.datetime, .scriptName, .status,
+      ((.count.requests // 0) | tostring), ((.count.errors // 0) | tostring),
+      ((.count.subrequests // 0) | tostring)] | @csv' | cf_jst_times
+    return 0
+  fi
+  echo -e "Time\tScript\tStatus\tRequests\tErrors\tSubrequests"
+  printf '%s\n' "$rows" | jq -r '.[] | [.datetime, .scriptName, .status,
+    ((.count.requests // 0) | tostring), ((.count.errors // 0) | tostring),
+    ((.count.subrequests // 0) | tostring)] | @tsv' | cf_jst_times | cf_table
+}
+
+usage() {
+  cat <<EOF
+usage: cft workers <command>
+
+Cloudflare Workers の調査（読み取り専用）。
+
+commands:
+  list                      Worker script 一覧 (name, created/modified, usage model, handlers, routes)
+                            (GET accounts/\$ACCOUNT_ID/workers/scripts)
+                            options: --json / --csv
+
+  get NAME                  script 設定と bindings (D1 / R2 / KV / service / secret の一覧)
+                            (GET accounts/\$ACCOUNT_ID/workers/scripts/{name}/settings)
+                            binding の値 (secret) は表示しない
+                            options: --json
+
+  cron NAME                 Cron Trigger (cron 式, created/modified)
+                            (GET .../scripts/{name}/schedules)
+                            options: --json / --csv
+
+  deployments NAME          デプロイ履歴 (id, created, source, strategy, versions)
+                            (GET .../scripts/{name}/deployments)
+                            options: --json / --csv
+
+  versions NAME             version 一覧 (number, id, created, source, author)
+                            (GET .../scripts/{name}/versions)
+                            options: --json / --csv
+
+  logs NAME                 実行ログ (console.log 等) の照会
+                            (POST accounts/\$ACCOUNT_ID/workers/observability/telemetry/query)
+                            options:
+                              --hours N    過去 N 時間 (既定 1)
+                              --limit N    最大 N 件 (1-2000、既定 50)
+                              --level L    \$metadata.level で絞り込み (info / error 等)
+                              --search S   message の部分一致
+                              --json / --csv
+
+  metrics NAME              invocation 集計 (requests / errors / subrequests)
+                            (GraphQL workersInvocationsAdaptive)
+                            options:
+                              --hours N    過去 N 時間 (既定 24)
+                              --limit N    集計グループ数 (既定 50)
+                              --status S   status で絞り込み (success / exception 等)
+                              --json / --csv
+
+common options:
+  --debug                   実行予定の API 呼び出しのみ表示（実行しない）
+
+notes:
+  - 必要権限: Workers Scripts Read / Workers Observability Read / Account Analytics Read
+  - デプロイ・bindings・cron の変更は Terraform (tls_auto_dni.tf) または wrangler で行う
+  - logs の timestamp は epoch ミリ秒で返るため、表示時に UTC → JST へ変換する
+
+examples:
+  cft workers list
+  cft workers get tls-dni-worker
+  cft workers cron tls-dni-worker
+  cft workers deployments tls-dni-worker
+  cft workers logs tls-dni-worker --hours 6 --level error
+  cft workers metrics tls-dni-worker --hours 24
+EOF
+}
+
+_args=()
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --json) WK_JSON=1; shift ;;
+    --csv)  WK_CSV=1; shift ;;
+    *) _args+=("$1"); shift ;;
+  esac
+done
+set -- "${_args[@]+"${_args[@]}"}"
+
+case "$cmd" in
+  ls|list)
+    workers_list "$@"
+    ;;
+  get|show)
+    workers_get "$@"
+    ;;
+  cron|schedules)
+    workers_cron "$@"
+    ;;
+  deployments|deploy)
+    workers_deployments "$@"
+    ;;
+  versions|version)
+    workers_versions "$@"
+    ;;
+  logs|log)
+    workers_logs "$@"
+    ;;
+  metrics|metric)
+    workers_metrics "$@"
+    ;;
+  help|-h|--help|"")
+    usage
+    ;;
+  *)
+    echo "unknown workers command: $cmd" >&2
+    usage >&2
+    exit 1
+    ;;
+esac

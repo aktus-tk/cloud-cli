@@ -21,20 +21,23 @@ cf_rest_check() {
 
 # 対象スコープの tokens 一覧 JSON (result 配列) を返す。
 # $1 = "account" | "user"
-tokens_list_json() {
-  local scope=$1 page=1 path acct
-  local -a items=()
-  if [[ "$scope" == "user" ]]; then
-    acct=""
+
+# tokens_base_path <scope> : 一覧 / 詳細の共通パスを返す (通常実行と --debug で共用)。
+tokens_base_path() {
+  if [[ "$1" == "user" ]]; then
+    printf '%s' "user/tokens"
   else
-    acct="$(cf_account_id)"
+    printf 'accounts/%s/tokens' "$(cf_account_id)"
   fi
+}
+
+tokens_list_json() {
+  local scope=$1 page=1 path
+  local -a items=()
+  local base
+  base="$(tokens_base_path "$scope")"
   while :; do
-    if [[ "$scope" == "user" ]]; then
-      path="user/tokens?page=$page&per_page=50"
-    else
-      path="accounts/$acct/tokens?page=$page&per_page=50"
-    fi
+    path="$base?page=$page&per_page=50"
     local resp
     resp="$(cf_rest_get "$path")" || exit 1
     cf_rest_check "$resp"
@@ -82,11 +85,8 @@ tokens_list() {
 
 tokens_get() {
   local scope=$1 id=$2 path
-  if [[ "$scope" == "user" ]]; then
-    path="user/tokens/$id"
-  else
-    path="accounts/$(cf_account_id)/tokens/$id"
-  fi
+  path="$(tokens_base_path "$scope")/$id"
+  cf_rest_dry_run GET "$path"
   local resp
   resp="$(cf_rest_get "$path")" || exit 1
   cf_rest_check "$resp"
@@ -159,12 +159,9 @@ set -- "${_args[@]+"${_args[@]}"}"
 case "$cmd" in
   ls|list)
     # --debug: dry-run。コマンド置換サブシェルの外で表示する（実行予定のみ）。
-    if [[ "$scope" == "user" ]]; then
-      cf_debug_exit "GET $(cf_api_base)/user/tokens"
-    elif [[ -n "${CLOUDFLARE_ACCOUNT_ID:-}" ]]; then
-      cf_debug_exit "GET $(cf_api_base)/accounts/$CLOUDFLARE_ACCOUNT_ID/tokens"
-    else
-      cf_debug_exit "GET $(cf_api_base)/accounts/$(cf_debug_acct)/tokens (未設定時は GET /accounts で自動解決)"
+    # 2 ページ目以降の有無は API 応答で決まるため、表示は 1 ページ目の request。
+    if [[ "${CLOUD_CLI_DEBUG:-0}" == "1" ]]; then
+      cf_rest_dry_run GET "$(tokens_base_path "$scope")?page=1&per_page=50"
     fi
     if [[ "$LE_JSON" == 1 ]]; then
       rows="$(tokens_list_json "$scope")"

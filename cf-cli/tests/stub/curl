@@ -4,16 +4,24 @@ url="${@: -1}"
 
 # --data-binary / --data 引数からリクエストボディを取り出す
 body=""
+method="GET"
 prev=""
 for a in "$@"; do
   if [[ "$prev" == "--data-binary" || "$prev" == "--data" ]]; then body="$a"; fi
+  if [[ "$prev" == "-X" || "$prev" == "--request" ]]; then method="$a"; fi
   prev="$a"
 done
 
-# SQL 文の取り出し。Log Explorer は text/plain の @file、D1 は JSON ボディ。
-sql="$(cat "${body#@}" 2>/dev/null || true)"
-if [[ "$body" == \{* ]]; then
-  sql="$(jq -r '.sql // ""' <<<"$body" 2>/dev/null || true)"
+# SQL 文の取り出し。Log Explorer は text/plain の @file またはリテラル、
+# D1 は JSON ボディ。
+if [[ "$body" == @* ]]; then
+  body_text="$(cat "${body#@}" 2>/dev/null || true)"
+else
+  body_text="$body"
+fi
+sql="$body_text"
+if [[ "$body_text" == \{* ]]; then
+  sql="$(jq -r '.sql // ""' <<<"$body_text" 2>/dev/null || true)"
 fi
 
 case "$url" in
@@ -66,7 +74,61 @@ case "$url" in
     esac
     ;;
   */graphql)
-    cat "$(dirname "$0")/../fixtures/graphql_gateway.json"
+    if [[ "$body" == *workersInvocationsAdaptive* ]]; then
+      cat "$(dirname "$0")/../fixtures/worker_metrics.json"
+    else
+      cat "$(dirname "$0")/../fixtures/graphql_gateway.json"
+    fi
+    ;;
+  # Zero Trust Lists (Worker が GET/PUT する reusable components)
+  */gateway/lists)
+    cat "$(dirname "$0")/../fixtures/gateway_lists.json"
+    ;;
+  */gateway/lists/*/items)
+    cat "$(dirname "$0")/../fixtures/gateway_list_items.json"
+    ;;
+  */gateway/lists/*)
+    case "$method" in
+      PUT) cat "$(dirname "$0")/../fixtures/gateway_list_put.json" ;;
+      *)   jq '{result: (.result[] | select(.id == "lst-11111111-1111-1111-1111-111111111111")), success: true}' \
+             < "$(dirname "$0")/../fixtures/gateway_lists.json" ;;
+    esac
+    ;;
+  # R2
+  */r2/buckets/*/objects*)
+    cat "$(dirname "$0")/../fixtures/r2_objects.json"
+    ;;
+  */r2/buckets)
+    cat "$(dirname "$0")/../fixtures/r2_buckets.json"
+    ;;
+  */r2/buckets/*)
+    cat "$(dirname "$0")/../fixtures/r2_bucket.json"
+    ;;
+  # Logpush
+  */logpush/jobs/*)
+    cat "$(dirname "$0")/../fixtures/logpush_job.json"
+    ;;
+  */logpush/jobs)
+    cat "$(dirname "$0")/../fixtures/logpush_jobs.json"
+    ;;
+  # Workers
+  */workers/scripts)
+    cat "$(dirname "$0")/../fixtures/workers_scripts.json"
+    ;;
+  */workers/scripts/*/settings)
+    cat "$(dirname "$0")/../fixtures/worker_settings.json"
+    ;;
+  */workers/scripts/*/schedules)
+    cat "$(dirname "$0")/../fixtures/worker_schedules.json"
+    ;;
+  */workers/scripts/*/deployments)
+    cat "$(dirname "$0")/../fixtures/worker_deployments.json"
+    ;;
+  */workers/scripts/*/versions)
+    cat "$(dirname "$0")/../fixtures/worker_versions.json"
+    ;;
+  */workers/observability/telemetry/query)
+    cat "$(dirname "$0")/../fixtures/worker_telemetry.json"
     ;;
   */user/tokens?page=*)
     cat "$(dirname "$0")/../fixtures/user_tokens.json"

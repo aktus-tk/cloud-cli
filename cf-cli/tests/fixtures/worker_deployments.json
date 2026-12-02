@@ -1,0 +1,16 @@
+{
+  "result": {
+    "deployments": [
+      {
+        "id": "dep-1111",
+        "created_on": "2026-12-02T00:00:00Z",
+        "source": "wrangler",
+        "strategy": "percentage",
+        "versions": [
+          { "version_id": "ver-2222", "percentage": 100 }
+        ]
+      }
+    ]
+  },
+  "success": true
+}

@@ -3,8 +3,6 @@
 # cf.sh を source した後に本ファイルを source する。
 # 読み取り専用。設定変更系の操作は含まない。
 
-LE_API_BASE_ACCOUNT_PREFIX="accounts"
-
 # ---------------------------------------------------------------------------
 # データセットメタデータ
 # ---------------------------------------------------------------------------
@@ -236,28 +234,11 @@ le_append_filters() {
   done
 }
 
-# le_debug_sql <dataset> <sql> : --debug 時はそのまま貼り付けて実行できる
-# curl コマンド (heredoc 付き) を表示して終了する (dry-run)。
-# ネイティブ CLI / API は実行しない。トップレベルで呼ぶこと。
-# トークンは値を表示せず ${CLOUDFLARE_API_TOKEN} 参照のまま出力する。
+# le_debug_sql <dataset> <sql> : --debug 時は REST builder で実行予定リクエスト
+# (method / URL / Content-Type / body) を stderr へ表示して終了する (dry-run)。
+# 通常実行と同じ cf_rest_call の request 生成を使う。
 le_debug_sql() {
-  if [[ "${CLOUD_CLI_DEBUG:-0}" != "1" ]]; then
-    return 0
-  fi
-  # debug 時は照会対象の API を実行しない。Account ID は表示用に解決する
-  # (env があればそれを使い、無ければ GET /accounts を読み取り 1 回のみ)。
-  local acct
-  acct="$(cf_debug_acct)"
-  cat >&2 <<EOF
-POST $(cf_api_base)/accounts/$acct/logs/explorer/query/sql
-curl -sS -X POST \\
-  -H "Authorization: Bearer \${CLOUDFLARE_API_TOKEN}" \\
-  -H "Content-Type: text/plain" --data-binary @- \\
-  "$(cf_api_base)/accounts/$acct/logs/explorer/query/sql" <<'SQL'
-$2
-SQL
-EOF
-  exit 0
+  cf_rest_dry_run POST "accounts/$(cf_debug_acct)/logs/explorer/query/sql" "$2" "text/plain"
 }
 
 # le_sql_query <dataset> <sql> : Log Explorer SQL API を実行し rows (JSON 配列) を stdout へ。
@@ -298,22 +279,8 @@ le_sql_query() {
 }
 
 # cf_rest_get_post_sql <acct> <sql> : SQL を text/plain POST で送り JSON を返す。
-# cf.sh の cf_rest_get は GET 専用のため別実装。
 cf_rest_get_post_sql() {
-  cf_require_token || return 1
-  local body_file
-  body_file=$(mktemp "${TMPDIR:-/tmp}/cft.sql.XXXXXX")
-  printf '%s' "$2" > "$body_file"
-  local out rc=0
-  out=$("$(cf_rest_curl)" -sS -H "Authorization: Bearer ${CLOUDFLARE_API_TOKEN}" \
-    -H "Content-Type: text/plain" --data-binary "@$body_file" \
-    "$(cf_api_base)/$LE_API_BASE_ACCOUNT_PREFIX/$1/logs/explorer/query/sql") || rc=$?
-  rm -f "$body_file"
-  if [[ "$rc" -ne 0 ]]; then
-    printf '%s\n' "$out" >&2 2>/dev/null || true
-    return "$rc"
-  fi
-  printf '%s\n' "$out"
+  cf_rest_call POST "accounts/$1/logs/explorer/query/sql" "$2" "text/plain"
 }
 
 # le_dataset_query <dataset> <where-extra> : dataset の汎用 SELECT * を実行して rows を返す。
@@ -378,18 +345,9 @@ le_output_rows() {
 
 # le_jst_times : 行内の ISO8601 UTC (末尾 Z) 文字列を JST (+0900) へ変換する。
 # 表・CSV 表示の Time 列を JST で統一するための後処理。--json 出力は素通し（変換しない）。
+# 実装は cf.sh の cf_jst_times と共通。
 le_jst_times() {
-  TZ=Asia/Tokyo awk '
-    {
-      while (match($0, /[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9]Z/)) {
-        t = substr($0, RSTART, RLENGTH)
-        k = t
-        gsub(/[-:T]/, " ", k)
-        sub(/Z$/, "", k)
-        $0 = substr($0, 1, RSTART - 1) strftime("%Y-%m-%dT%H:%M:%S+0900", mktime(k, 1)) substr($0, RSTART + RLENGTH)
-      }
-      print
-    }'
+  cf_jst_times
 }
 
 # le_render_table <rows> <spec> : 指定列の表 (--csv 対応) を出力。
@@ -508,7 +466,8 @@ le_gateway_graphql() {
   acct="$(cf_account_id)" || return 1
   [[ -n "$acct" ]] || { echo "could not resolve account id (set CLOUDFLARE_ACCOUNT_ID)" >&2; return 1; }
   query="${query/__ACCT__/$acct}"
-  cf_debug_exit "POST /graphql ${group} datetime_geq=${since}${filter_extra} limit=${limit}"
+  # --debug: 通常実行と同じ body を表示して終了する (対象 API は実行しない)
+  cf_graphql_dry_run "$query"
   local out
   if ! out="$(cf_graphql "$query")"; then
     return 1

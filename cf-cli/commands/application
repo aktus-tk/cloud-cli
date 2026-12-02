@@ -36,9 +36,10 @@ application_logs() {
   local acct
   acct="$(cf_account_id)" || exit 1
   [[ -n "$acct" ]] || { echo "could not resolve account id (set CLOUDFLARE_ACCOUNT_ID)" >&2; exit 1; }
-  cf_debug_exit "GET accounts/${acct}/access/logs/access_requests?limit=${limit}"
-  local out
-  out="$(cf_rest_get "accounts/${acct}/access/logs/access_requests?limit=${limit}")"
+  local path out
+  path="accounts/${acct}/access/logs/access_requests?limit=${limit}"
+  cf_rest_dry_run GET "$path"
+  out="$(cf_rest_get "$path")"
   if [[ "$as_json" -eq 1 ]]; then
     printf '%s\n' "$out" | jq -c 'if type == "array" then . else (.result // []) end'
     return 0

@@ -155,7 +155,10 @@ gs_aggregate() {
   [[ -n "$GS_USER"   ]] && sql+=" AND email = '$(le_sql_quote "$GS_USER")'"
   [[ -n "$GS_SNI"    ]] && sql+=" AND sni = '$(le_sql_quote "$GS_SNI")'"
   sql+=" GROUP BY $group_cols ORDER BY tls_errors DESC, total_sessions DESC LIMIT $GS_LIMIT"
-  d1_debug_exit "accounts/{id}/d1/database/$db/query (aggregate tls errors)"
+  if [[ "${CLOUD_CLI_DEBUG:-0}" == "1" ]]; then
+    d1_query_request "$db" "$sql" || return 1
+    cf_rest_dry_run POST "$D1_REQ_PATH" "$D1_REQ_BODY"
+  fi
   local rows
   rows="$(d1_query "$db" "$sql")" || return 1
   if [[ "$(jq 'length' <<<"$rows")" -eq 0 ]]; then

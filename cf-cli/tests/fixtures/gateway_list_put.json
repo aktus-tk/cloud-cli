@@ -1,0 +1,16 @@
+{
+  "result": {
+    "id": "lst-11111111-1111-1111-1111-111111111111",
+    "name": "tls_dni_dynamic",
+    "description": "dynamic DNI allow list (D1 desired state)",
+    "type": "DOMAIN",
+    "items": [
+      { "value": "a.example.com" },
+      { "value": "b.example.com" }
+    ],
+    "count": 2,
+    "created_at": "2026-11-01T00:00:00Z",
+    "updated_at": "2026-12-02T00:00:00Z"
+  },
+  "success": true
+}

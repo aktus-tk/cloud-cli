@@ -243,7 +243,10 @@ EOF
 # ---------------------------------------------------------------------------
 
 le_datasets_list() {
-  cf_debug_exit "GET $(cf_api_base)/accounts/$(cf_debug_acct)/logs/explorer/datasets"
+  # --debug のみ Account を解決して実行予定リクエストを表示する (通常時は余分な API を呼ばない)
+  if [[ "${CLOUD_CLI_DEBUG:-0}" == "1" ]]; then
+    cf_rest_dry_run GET "accounts/$(cf_debug_acct)/logs/explorer/datasets"
+  fi
   local json
   json="$(le_configured_json)" || { echo "could not fetch configured datasets" >&2; return 1; }
   if [[ "$LE_JSON" -eq 1 ]]; then
@@ -256,7 +259,9 @@ le_datasets_list() {
 }
 
 le_datasets_available() {
-  cf_debug_exit "GET $(cf_api_base)/accounts/$(cf_debug_acct)/logs/explorer/datasets/available"
+  if [[ "${CLOUD_CLI_DEBUG:-0}" == "1" ]]; then
+    cf_rest_dry_run GET "accounts/$(cf_debug_acct)/logs/explorer/datasets/available"
+  fi
   local avail conf
   avail="$(le_available_json)" || { echo "could not fetch available datasets" >&2; return 1; }
   conf="$(le_configured_json 2>/dev/null || echo '{"result":[]}')"
@@ -286,7 +291,11 @@ le_datasets_show() {
   [[ -n "$ds" ]] || { echo "usage: cft logs datasets show DATASET" >&2; return 1; }
   # --debug: dry-run。実行予定 API (GET ×2) を stderr に表示して終了する。
   # le_configured_json はキャッシュ経由のサブシェルで API を呼ぶため、その外で判定する。
-  cf_debug_exit "GET $(cf_api_base)/accounts/$(cf_debug_acct)/logs/explorer/datasets + /datasets/available (show $ds; cache 無効時 2 呼び出し)"
+  if [[ "${CLOUD_CLI_DEBUG:-0}" == "1" ]]; then
+    cf_rest_preview GET "accounts/$(cf_debug_acct)/logs/explorer/datasets"
+    cf_rest_preview GET "accounts/$(cf_debug_acct)/logs/explorer/datasets/available"
+    cf_debug_stop
+  fi
   local conf avail
   conf="$(le_configured_json 2>/dev/null || echo '{"result":[]}')"
   avail="$(le_available_json 2>/dev/null || echo '{"result":[]}')"
@@ -322,7 +331,9 @@ le_datasets_show() {
 le_datasets_fields() {
   local ds="${LE_ARGS[0]:-}"
   [[ -n "$ds" ]] || { echo "usage: cft logs fields DATASET" >&2; return 1; }
-  cf_debug_exit "GET $(cf_api_base)/accounts/$(cf_debug_acct)/logs/explorer/datasets/available (fields $ds)"
+  if [[ "${CLOUD_CLI_DEBUG:-0}" == "1" ]]; then
+    cf_rest_dry_run GET "accounts/$(cf_debug_acct)/logs/explorer/datasets/available"
+  fi
   local avail row
   avail="$(le_available_json)" || { echo "could not fetch available datasets" >&2; return 1; }
   row="$(jq -c --arg d "$ds" '[(.result // [])[] | select(.dataset == $d)][0] // empty' <<<"$avail")"

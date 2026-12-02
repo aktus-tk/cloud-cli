@@ -47,16 +47,8 @@ fi
 
 cf_require_token
 
-# --debug: dry-run。実行予定の method + path を stderr に表示して終了する。
-# Authorization ヘッダや body の値は表示しない。
-cf_debug_exit "$method $(cf_api_base)/$path"
-
-local_curl() { printf '%s' "${CLOUD_CLI_CURL:-curl}"; }
-
-curl_args=(-sS -H "Authorization: Bearer ${CLOUDFLARE_API_TOKEN}" -X "$method")
-if [[ -n "$body" ]]; then
-  curl_args+=(-H "Content-Type: $ctype" --data-binary "$body")
-fi
-curl_args+=("$(cf_api_base)/$path")
-
-"$(local_curl)" "${curl_args[@]}" | jq . 2>/dev/null || true
+# 通常実行と --debug は同じ request 生成を使う。
+# --debug は method / URL / Content-Type / body (秘密値はマスク) を stderr に出して終了する。
+cf_rest_dry_run "$method" "$path" "$body" "$ctype"
+out="$(cf_rest_call "$method" "$path" "$body" "$ctype")"
+printf '%s' "$out" | jq . 2>/dev/null || printf '%s\n' "$out"

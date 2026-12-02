@@ -1,0 +1,27 @@
+{
+  "result": [
+    {
+      "id": 2063950,
+      "dataset": "zero_trust_network_sessions",
+      "name": "tls-dni-sessions",
+      "enabled": true,
+      "kind": "",
+      "frequency": "",
+      "destination_conf": "r2://tls-dni-logs/{DATE}?account-id=acct-1&access-key-id=AKIAEXAMPLEKEY&secret-access-key=SECRETEXAMPLEKEY",
+      "last_complete": "2026-12-02T00:00:00Z",
+      "last_error": null
+    },
+    {
+      "id": 2063951,
+      "dataset": "gateway_dns",
+      "name": "tls-dni-dns",
+      "enabled": false,
+      "kind": "",
+      "frequency": "",
+      "destination_conf": "r2://tls-dni-logs/{DATE}?account-id=acct-1&access-key-id=AKIAEXAMPLEKEY&secret-access-key=SECRETEXAMPLEKEY",
+      "last_complete": null,
+      "last_error": "disabled"
+    }
+  ],
+  "success": true
+}

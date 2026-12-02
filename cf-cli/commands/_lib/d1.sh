@@ -6,14 +6,8 @@
 # D1 REST API の必要権限: API token に Account -> D1 -> Edit
 # (query 実行を含む)。Read のみのトークンでは query が 403 になる。
 
-# d1_debug_exit <args...> : --debug 時は実行予定の REST 呼び出しのみ表示して終了する。
-# 診断情報は stderr へ（stdout を汚染しない）。秘密情報は表示しない。
-d1_debug_exit() {
-  if [[ "${CLOUD_CLI_DEBUG:-0}" == "1" ]]; then
-    echo "POST /$1 (D1 REST API)" >&2
-    exit 0
-  fi
-}
+# d1_debug_exit は廃止。--debug は cf_rest_dry_run をトップレベルで呼ぶ
+# (通常実行と同じ cf_req_build の値を使う)。
 
 # d1_api_error <json> : API エラーレスポンスを stderr に診断出力する。
 # errors が配列 (オブジェクト配列) / 文字列 / オブジェクトのどれでも壊れない。
@@ -52,7 +46,7 @@ d1_database_id() {
   fi
   local acct json
   acct="$(cf_account_id)" || return 1
-  json="$(cf_rest_get "accounts/$acct/d1/database?per_page=50")" || return 1
+  json="$(cf_rest_fetch "accounts/$acct/d1/database?per_page=50")" || return 1
   if ! jq -e '.success == true' >/dev/null 2>&1 <<<"$json"; then
     d1_api_error "$json"
     return 1
@@ -67,14 +61,24 @@ d1_database_id() {
   printf '%s\n' "$id"
 }
 
+# d1_query_request <db-id> <sql> [params-json-array] : 実行予定リクエストを組み立てる。
+# 通常実行 (d1_query / d1_exec) と --debug (cf_rest_dry_run) で同じ値を使う。
+# 結果は D1_REQ_PATH / D1_REQ_BODY に入る。
+d1_query_request() {
+  local db=$1 sql=$2 params="${3:-[]}"
+  local acct
+  acct="$(cf_account_id)" || return 1
+  D1_REQ_PATH="accounts/$acct/d1/database/$db/query"
+  D1_REQ_BODY="$(jq -n --arg s "$sql" --argjson p "$params" '{sql: $s, params: $p}')"
+}
+
 # d1_query <db-id> <sql> [params-json-array] : D1 query API を実行し rows (JSON 配列) を返す。
 # エラー時は stderr に診断を出し rc 1。空結果は rc 0 で [] を返す（区別可能）。
 d1_query() {
   local db=$1 sql=$2 params="${3:-[]}"
-  local acct body out
-  acct="$(cf_account_id)" || return 1
-  body="$(jq -n --arg s "$sql" --argjson p "$params" '{sql: $s, params: $p}')"
-  out="$(cf_rest_post "accounts/$acct/d1/database/$db/query" "$body")" || return 1
+  local out
+  d1_query_request "$db" "$sql" "$params" || return 1
+  out="$(cf_rest_post "$D1_REQ_PATH" "$D1_REQ_BODY")" || return 1
   if ! jq -e 'type == "object"' >/dev/null 2>&1 <<<"$out"; then
     echo "unexpected response from D1 query API:" >&2
     d1_api_error "$out"
@@ -91,10 +95,9 @@ d1_query() {
 # d1_exec <db-id> <sql> : D1 query API で書き込み系 SQL を実行する（結果はstderrに要約）。
 d1_exec() {
   local db=$1 sql=$2
-  local acct body out n
-  acct="$(cf_account_id)" || return 1
-  body="$(jq -n --arg s "$sql" '{sql: $s}')"
-  out="$(cf_rest_post "accounts/$acct/d1/database/$db/query" "$body")" || return 1
+  local out n
+  d1_query_request "$db" "$sql" || return 1
+  out="$(cf_rest_post "$D1_REQ_PATH" "$D1_REQ_BODY")" || return 1
   if ! jq -e '.success == true' >/dev/null 2>&1 <<<"$out"; then
     d1_api_error "$out"
     return 1

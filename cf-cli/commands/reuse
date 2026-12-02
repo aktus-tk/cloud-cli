@@ -6,79 +6,306 @@ source "$(dirname "$(readlink -f "$0")")/_lib/cf.sh"
 cmd=$1
 shift || true
 
-# 再利用可能なコンポーネント (Rules Lists など) の調査 (読み取り専用)
+# 再利用可能なコンポーネント (Zero Trust Lists / Rules Lists) の調査と、
+# Zero Trust List の項目置換 (Worker の PUT と同じ形)。
+#
+# - gateway : Zero Trust の reusable components。Terraform の cloudflare_zero_trust_list
+#             が管理する tls_dni_dynamic / tls_dni_denied など (GET/PUT /gateway/lists)
+# - waf     : WAF の Rules Lists (GET /rules/lists)。読み取りのみ
 
-# Rules Lists 一覧 (Gateway / WAF ルールで再利用する IP / ホストリスト)
-# cf CLI が list 系コマンドを公開していないため REST API を直接照会する。
+REUSE_TYPE="gateway"
+REUSE_JSON=0
+REUSE_CSV=0
+
+reuse_base() {
+  case "$REUSE_TYPE" in
+    gateway) printf '%s' "gateway/lists" ;;
+    waf)     printf '%s' "rules/lists" ;;
+    *) echo "unknown --type: $REUSE_TYPE (gateway|waf)" >&2; return 1 ;;
+  esac
+}
+
+# reuse_lists_json : 一覧 (result 配列) を 1 行 JSON で返す。
+reuse_lists_json() {
+  local acct base
+  acct="$(cf_account_id)" || return 1
+  base="$(reuse_base)" || return 1
+  REUSE_LIST_PATH="accounts/$acct/$base"
+  # 名前解決用の読み取りは --debug でも実行する (cf_account_id と同じ扱い)。
+  local out
+  out="$(cf_rest_fetch "$REUSE_LIST_PATH")" || return 1
+  if [[ "$(jq -r 'if .success == false then "false" else "true" end' <<<"$out")" == "false" ]]; then
+    echo "api error:" >&2
+    jq -r '.errors[]? | "  code=\(.code) \(.message)"' <<<"$out" >&2
+    return 1
+  fi
+  jq -c '.result // []' <<<"$out"
+}
+
+# reuse_id <name|id> : 一覧から完全一致で ID を解決する (一覧に無ければエラー)。
+reuse_id() {
+  local want=$1 rows id count
+  # UUID / 32hex はそのまま採用
+  if [[ "$want" =~ ^[0-9a-fA-F-]{32,36}$ ]]; then
+    printf '%s\n' "$want"
+    return 0
+  fi
+  rows="$(reuse_lists_json)" || return 1
+  id="$(jq -r --arg n "$want" '.[] | select(.name == $n) | .id' <<<"$rows" | head -1)"
+  count="$(jq -r --arg n "$want" '[.[] | select(.name == $n)] | length' <<<"$rows")"
+  if [[ -z "$id" || "$count" -eq 0 ]]; then
+    echo "no list: $want (see: cft reuse lists)" >&2
+    return 1
+  fi
+  if [[ "$count" -gt 1 ]]; then
+    echo "ambiguous list name: $want (matched $count)" >&2
+    return 1
+  fi
+  printf '%s\n' "$id"
+}
+
 reuse_lists() {
-  local name="" as_json=0 as_csv=0
+  local name=""
   while [[ $# -gt 0 ]]; do
     case "$1" in
       --name) name="$2"; shift 2 ;;
-      --json) as_json=1; shift ;;
-      --csv) as_csv=1; shift ;;
-      *) echo "unknown reuse lists option: $1" >&2; exit 1 ;;
+      *) echo "unknown reuse lists option: $1" >&2; return 1 ;;
     esac
   done
-  local acct
-  acct="$(cf_account_id)" || exit 1
-  [[ -n "$acct" ]] || { echo "could not resolve account id (set CLOUDFLARE_ACCOUNT_ID)" >&2; exit 1; }
-  cf_debug_exit "GET accounts/${acct}/rules/lists"
-  local out
-  out="$(cf_rest_get "accounts/${acct}/rules/lists")"
-  local filter='.result // []'
+  local rows
+  rows="$(reuse_lists_json)" || return 1
   if [[ -n "$name" ]]; then
-    filter="$(printf '%s' "$filter" | jq -c --arg n "$name" '[.[] | select(.name == $n)]')"
-    if [[ "$(jq 'length' <<<"$filter")" -eq 0 ]]; then
+    rows="$(jq -c --arg n "$name" '[.[] | select(.name == $n)]' <<<"$rows")"
+    if [[ "$(jq 'length' <<<"$rows")" -eq 0 ]]; then
       echo "no list: $name" >&2
-      exit 1
+      return 1
     fi
   fi
-  if [[ "$as_json" -eq 1 ]]; then
-    printf '%s\n' "$filter" | jq -c '.'
+  if [[ "$REUSE_JSON" -eq 1 ]]; then
+    printf '%s\n' "$rows" | jq .
     return 0
   fi
-  if [[ "$as_csv" -eq 1 ]]; then
-    printf '%s\n' "$filter" | jq -r '.[] | [.name, .kind, (.num_items // 0), .id, (.description // "")] | @csv'
+  if [[ "$(jq 'length' <<<"$rows")" -eq 0 ]]; then
+    echo "no lists (query succeeded; 0 records)" >&2
     return 0
   fi
-  echo -e "Name\tKind\tItems\tID\tDescription"
-  printf '%s\n' "$filter" | jq -r '
-    .[]
-    | [
-        (.name // ""),
-        (.kind // ""),
-        ((.num_items // 0) | tostring),
-        (.id // ""),
-        (.description // "")
-      ]
-    | @tsv
-  ' | sort | cf_table
+  if [[ "$REUSE_CSV" -eq 1 ]]; then
+    printf '%s\n' "$rows" | jq -r '.[] | [.name, (.type // .kind // ""), ((.count // .num_items // 0) | tostring),
+      .id, (.description // "")] | @csv'
+    return 0
+  fi
+  echo -e "Name\tType\tCount\tID\tDescription"
+  printf '%s\n' "$rows" | jq -r '.[] | [
+    (.name // ""),
+    (.type // .kind // ""),
+    ((.count // .num_items // 0) | tostring),
+    (.id // ""),
+    (.description // "")
+  ] | @tsv' | sort | cf_table
+}
+
+reuse_get() {
+  local want=${1:-}
+  [[ -n "$want" ]] || { echo "usage: cft reuse get NAME|ID" >&2; return 1; }
+  local id acct base
+  id="$(reuse_id "$want")" || return 1
+  acct="$(cf_account_id)" || return 1
+  base="$(reuse_base)" || return 1
+  local path="accounts/$acct/$base/$id"
+  cf_rest_dry_run GET "$path"
+  local out
+  out="$(cf_rest_get "$path")" || return 1
+  if [[ "$(jq -r 'if .success == false then "false" else "true" end' <<<"$out")" == "false" ]]; then
+    echo "api error:" >&2
+    jq -r '.errors[]? | "  code=\(.code) \(.message)"' <<<"$out" >&2
+    return 1
+  fi
+  if [[ "$REUSE_JSON" -eq 1 ]]; then
+    jq -c '.result // {}' <<<"$out"
+    return 0
+  fi
+  jq -r '(.result // {}) |
+    "Name:        \(.name // "")",
+    "ID:          \(.id // "")",
+    "Type:        \(.type // .kind // "")",
+    "Count:       \((.count // .num_items // ((.items // []) | length)) | tostring)",
+    "Description: \(.description // "")",
+    "Created:     \(.created_at // "")",
+    "Updated:     \(.updated_at // "")"' <<<"$out"
+}
+
+reuse_items() {
+  local want=${1:-}
+  [[ -n "$want" ]] || { echo "usage: cft reuse items NAME|ID" >&2; return 1; }
+  local id acct base
+  id="$(reuse_id "$want")" || return 1
+  acct="$(cf_account_id)" || return 1
+  base="$(reuse_base)" || return 1
+  local path="accounts/$acct/$base/$id/items"
+  cf_rest_dry_run GET "$path"
+  local out
+  out="$(cf_rest_get "$path")" || return 1
+  if [[ "$(jq -r 'if .success == false then "false" else "true" end' <<<"$out")" == "false" ]]; then
+    echo "api error:" >&2
+    jq -r '.errors[]? | "  code=\(.code) \(.message)"' <<<"$out" >&2
+    return 1
+  fi
+  local rows
+  rows="$(jq -c '.result // []' <<<"$out")"
+  if [[ "$REUSE_JSON" -eq 1 ]]; then
+    printf '%s\n' "$rows" | jq .
+    return 0
+  fi
+  if [[ "$(jq 'length' <<<"$rows")" -eq 0 ]]; then
+    echo "no items (query succeeded; 0 records)" >&2
+    return 0
+  fi
+  if [[ "$REUSE_CSV" -eq 1 ]]; then
+    printf '%s\n' "$rows" | jq -r '.[] | [(.value // ""), (.created_at // "")] | @csv'
+    return 0
+  fi
+  echo -e "Value\tCreated"
+  printf '%s\n' "$rows" | jq -r '.[] | [(.value // ""), (.created_at // "")] | @tsv' | sort | cf_table
+}
+
+reuse_update() {
+  local want=${1:-} desc="" write=0
+  shift || true
+  [[ -n "$want" ]] || { echo "usage: cft reuse update NAME|ID --item VALUE [--item VALUE...] [--description TEXT] [--write]" >&2; return 1; }
+  local -a values=()
+  local desc_set=0
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --item) [[ $# -ge 2 ]] || { echo "--item requires a value" >&2; return 1; }; values+=("$2"); shift 2 ;;
+      --description) [[ $# -ge 2 ]] || { echo "--description requires a value" >&2; return 1; }; desc="$2"; desc_set=1; shift 2 ;;
+      --write) write=1; shift ;;
+      *) echo "unknown reuse update option: $1" >&2; return 1 ;;
+    esac
+  done
+  [[ ${#values[@]} -gt 0 ]] || { echo "reuse update requires at least one --item (full replace; empty list is not allowed)" >&2; return 1; }
+  [[ "$REUSE_TYPE" == "gateway" ]] || { echo "reuse update supports only --type gateway lists" >&2; return 1; }
+
+  local id acct base cur
+  id="$(reuse_id "$want")" || return 1
+  acct="$(cf_account_id)" || return 1
+  base="$(reuse_base)" || return 1
+  # 現在の name / description を取得して保持する (Worker の putList と同じ body 形)。
+  # この取得は body 構築に必要なため --debug でも実行する (変更はしない)。
+  cur="$(cf_rest_fetch "accounts/$acct/$base/$id")" || return 1
+  if [[ "$(jq -r 'if .success == false then "false" else "true" end' <<<"$cur")" == "false" ]]; then
+    echo "api error:" >&2
+    jq -r '.errors[]? | "  code=\(.code) \(.message)"' <<<"$cur" >&2
+    return 1
+  fi
+  local name cur_desc
+  name="$(jq -r '.result.name // empty' <<<"$cur")"
+  cur_desc="$(jq -r '.result.description // ""' <<<"$cur")"
+  [[ -n "$name" ]] || { echo "could not read current list name: $want" >&2; return 1; }
+  [[ "$desc_set" -eq 1 ]] || desc="$cur_desc"
+
+  local body path
+  body="$(jq -nc --arg n "$name" --arg d "$desc" --argjson v "$(printf '%s\n' "${values[@]}" | jq -R . | jq -s .)" \
+    '{name: $n, description: $d, items: ($v | map({value: .}))}')"
+  path="accounts/$acct/$base/$id"
+
+  # 変更系: 既定は request の表示のみ。--write で実行する。
+  if [[ "$write" -ne 1 ]]; then
+    cf_req_build PUT "$path" "$body" application/json
+    cf_req_print
+    echo "# dry-run: 実行するには --write を付けてください (リスト項目を全体置換します)" >&2
+    return 0
+  fi
+  # --debug はここで終了する (コマンド置換内の exit は親へ伝わらないためトップレベルで判定)。
+  cf_rest_dry_run PUT "$path" "$body" application/json
+  local out
+  out="$(cf_rest_call PUT "$path" "$body" application/json)" || return 1
+  if [[ "$(jq -r 'if .success == false then "false" else "true" end' <<<"$out")" == "false" ]]; then
+    echo "api error:" >&2
+    jq -r '.errors[]? | "  code=\(.code) \(.message)"' <<<"$out" >&2
+    return 1
+  fi
+  echo "ok: updated $name ($(jq -r '(.result.items // []) | length' <<<"$out") items)" >&2
 }
 
 usage() {
   cat <<EOF
-usage: cft reuse <command>
+usage: cft reuse <command> [options]
 
-再利用可能なコンポーネントの調査（読み取り専用）
+再利用可能なコンポーネントの調査（読み取り専用）と、Zero Trust List の項目置換。
 
 commands:
-  lists             Rules Lists 一覧（IP / ホストリスト。Gateway・WAF ルールで参照）
-                    (GET accounts/\$ACCOUNT_ID/rules/lists)
+  lists            リスト一覧
+                    gateway (既定): Zero Trust Lists / reusable components
+                                    (GET accounts/\$ACCOUNT_ID/gateway/lists)
+                                    Terraform cloudflare_zero_trust_list が管理する
+                                    tls_dni_dynamic / tls_dni_denied など
+                    waf:            WAF Rules Lists (GET /rules/lists)
                     options:
-                      --name N    リスト名で完全一致フィルタ
-                      --json      JSON で出力
-                      --csv       CSV で出力
+                      --type gateway|waf  対象 (既定 gateway)
+                      --name N            リスト名で完全一致フィルタ (クライアント側)
+                      --json              JSON で出力
+                      --csv               CSV で出力
+
+  get NAME|ID      リスト詳細 (name, type, count, description, created/updated)
+                    (GET accounts/\$ACCOUNT_ID/{gateway|rules}/lists/{id})
+                    options: --type / --json
+
+  items NAME|ID    リスト項目 (value, created_at)
+                    (GET accounts/\$ACCOUNT_ID/{gateway|rules}/lists/{id}/items)
+                    options: --type / --json / --csv
+
+  update NAME|ID   リスト項目を全体置換 (gateway のみ。Worker の PUT と同じ body)
+                    body: {"name":..., "description":..., "items":[{"value":...}]}
+                    options:
+                      --item VALUE      追加する値 (複数指定可・1 つ以上必須)
+                      --description T   説明 (省略時は現在値を保持)
+                      --write           実際に PUT する (省略時は request 表示のみ)
+                    注: Worker は D1 の desired state を正本として PUT する。
+                        cft から --write で置換すると Worker の次回 resync で戻る場合がある。
+
+common options:
+  --debug          実行予定の API 呼び出しのみ表示（実行しない）
+
+notes:
+  - 必要権限: Zero Trust Read (gateway lists) / Rulesets Read (waf lists)
+  - --type waf は token の権限により 10000 Authentication error になる場合がある
+  - update は gateway のみ (Worker の putList と同じ body。waf は読み取りのみ)
 
 examples:
   cft reuse lists
   cft reuse lists --name tls_dni_dynamic
+  cft reuse get tls_dni_dynamic
+  cft reuse items tls_dni_dynamic
+  cft reuse update tls_dni_dynamic --item example.com            # request 表示のみ
+  cft reuse update tls_dni_dynamic --item example.com --write    # 実行
+  cft reuse lists --type waf
 EOF
 }
+
+# 共通オプションはサブコマンドごとに解析する (--type は先に剥がす)
+_args=()
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --type) REUSE_TYPE="$2"; shift 2 ;;
+    --json) REUSE_JSON=1; shift ;;
+    --csv)  REUSE_CSV=1; shift ;;
+    *) _args+=("$1"); shift ;;
+  esac
+done
+set -- "${_args[@]+"${_args[@]}"}"
 
 case "$cmd" in
   ls|lists|list)
     reuse_lists "$@"
+    ;;
+  get|show)
+    reuse_get "$@"
+    ;;
+  items)
+    reuse_items "$@"
+    ;;
+  update|put)
+    reuse_update "$@"
     ;;
   help|-h|--help|"")
     usage

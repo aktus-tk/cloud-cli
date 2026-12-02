@@ -27,10 +27,11 @@ d1_as_json=0
 d1_as_csv=0
 
 d1_list() {
-  cf_debug_exit "GET $(cf_api_base)/accounts/$(cf_debug_acct)/d1/database"
-  local acct json
+  local acct path json
   acct="$(cf_account_id)" || return 1
-  json="$(cf_rest_get "accounts/$acct/d1/database?per_page=50")" || return 1
+  path="accounts/$acct/d1/database?per_page=50"
+  cf_rest_dry_run GET "$path"
+  json="$(cf_rest_get "$path")" || return 1
   if ! jq -e '.success == true' >/dev/null 2>&1 <<<"$json"; then
     d1_api_error "$json"
     return 1
@@ -47,10 +48,11 @@ d1_list() {
 d1_info() {
   local db
   db="$(d1_database_id "${1:-}")" || return 1
-  cf_debug_exit "GET $(cf_api_base)/accounts/$(cf_debug_acct)/d1/database/$db"
-  local acct json
+  local acct path json
   acct="$(cf_account_id)" || return 1
-  json="$(cf_rest_get "accounts/$acct/d1/database/$db")" || return 1
+  path="accounts/$acct/d1/database/$db"
+  cf_rest_dry_run GET "$path"
+  json="$(cf_rest_get "$path")" || return 1
   if ! jq -e '.success == true' >/dev/null 2>&1 <<<"$json"; then
     d1_api_error "$json"
     return 1
@@ -74,7 +76,10 @@ d1_info() {
 d1_tables() {
   local db
   db="$(d1_database_id "${1:-}")" || return 1
-  d1_debug_exit "accounts/$(cf_debug_acct)/d1/database/$db/query sql=PRAGMA table_list"
+  if [[ "${CLOUD_CLI_DEBUG:-0}" == "1" ]]; then
+    d1_query_request "$db" "PRAGMA table_list" || return 1
+    cf_rest_dry_run POST "$D1_REQ_PATH" "$D1_REQ_BODY"
+  fi
   local rows
   rows="$(d1_query "$db" "PRAGMA table_list")" || return 1
   if [[ "${D1_JSON:-0}" -eq 1 ]]; then
@@ -92,9 +97,14 @@ d1_schema() {
   db="$(d1_database_id "${1:-}")" || return 1
   table="${2:-}"
   [[ -n "$table" ]] || { echo "usage: cft d1 schema NAME TABLE" >&2; return 1; }
-  d1_debug_exit "accounts/$(cf_debug_acct)/d1/database/$db/query sql=PRAGMA table_info($table)"
+  local sql
+  sql="PRAGMA table_info('$(printf '%s' "$table" | sed "s/'/''/g")')"
+  if [[ "${CLOUD_CLI_DEBUG:-0}" == "1" ]]; then
+    d1_query_request "$db" "$sql" || return 1
+    cf_rest_dry_run POST "$D1_REQ_PATH" "$D1_REQ_BODY"
+  fi
   local rows
-  rows="$(d1_query "$db" "PRAGMA table_info('$(printf '%s' "$table" | sed "s/'/''/g")')")" || return 1
+  rows="$(d1_query "$db" "$sql")" || return 1
   if [[ "${D1_JSON:-0}" -eq 1 ]]; then
     printf '%s\n' "$rows"
     return 0
@@ -115,7 +125,10 @@ d1_query_cmd() {
   if [[ "${D1_WRITE:-0}" -ne 1 ]]; then
     d1_check_readonly "$sql" || return 1
   fi
-  d1_debug_exit "accounts/$(cf_debug_acct)/d1/database/$db/query sql=$(printf '%s' "$sql" | head -c 60)..."
+  if [[ "${CLOUD_CLI_DEBUG:-0}" == "1" ]]; then
+    d1_query_request "$db" "$sql" || return 1
+    cf_rest_dry_run POST "$D1_REQ_PATH" "$D1_REQ_BODY"
+  fi
   # 書き込み系は d1_exec で実行し changes を報告する
   if [[ "${D1_WRITE:-0}" -eq 1 ]]; then
     d1_exec "$db" "$sql"

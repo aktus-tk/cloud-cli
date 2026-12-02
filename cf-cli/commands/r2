@@ -1,0 +1,211 @@
+#!/usr/bin/env bash
+set -e
+
+source "$(dirname "$(readlink -f "$0")")/_lib/cf.sh"
+
+cmd=$1
+shift || true
+
+# Cloudflare R2 の調査 (読み取り専用)。
+# - bucket 一覧 / 詳細: R2 REST API
+# - object 一覧: R2 REST API (metadata のみ。中身は取得しない)
+# object の読み書きは S3 API / Worker の R2 binding の責務とし、ここでは扱わない。
+
+R2_JSON=0
+R2_CSV=0
+
+r2_buckets() {
+  local acct path out
+  acct="$(cf_account_id)" || return 1
+  path="accounts/$acct/r2/buckets"
+  cf_rest_dry_run GET "$path"
+  out="$(cf_rest_get "$path")" || return 1
+  if [[ "$(jq -r 'if .success == false then "false" else "true" end' <<<"$out")" == "false" ]]; then
+    echo "api error:" >&2
+    jq -r '.errors[]? | "  code=\(.code) \(.message)"' <<<"$out" >&2
+    return 1
+  fi
+  local rows
+  rows="$(jq -c '(.result.buckets // .result // [])' <<<"$out")"
+  if [[ "$R2_JSON" -eq 1 ]]; then
+    printf '%s\n' "$rows" | jq .
+    return 0
+  fi
+  if [[ "$(jq 'length' <<<"$rows")" -eq 0 ]]; then
+    echo "no buckets (query succeeded; 0 records)" >&2
+    return 0
+  fi
+  if [[ "$R2_CSV" -eq 1 ]]; then
+    printf '%s\n' "$rows" | jq -r '.[] | [.name, (.creation_date // ""), (.location // ""),
+      (.jurisdiction // "default"), (.storage_class // "")] | @csv'
+    return 0
+  fi
+  echo -e "Name\tCreated\tLocation\tJurisdiction\tStorageClass"
+  printf '%s\n' "$rows" | jq -r '.[] | [.name, (.creation_date // ""), (.location // ""),
+    (.jurisdiction // "default"), (.storage_class // "")] | @tsv' | sort | cf_table
+}
+
+r2_bucket() {
+  local name=${1:-}
+  [[ -n "$name" ]] || { echo "usage: cft r2 bucket NAME" >&2; return 1; }
+  local acct path out
+  acct="$(cf_account_id)" || return 1
+  path="accounts/$acct/r2/buckets/$(cf_urlencode "$name")"
+  cf_rest_dry_run GET "$path"
+  out="$(cf_rest_get "$path")" || return 1
+  if [[ "$(jq -r 'if .success == false then "false" else "true" end' <<<"$out")" == "false" ]]; then
+    echo "api error:" >&2
+    jq -r '.errors[]? | "  code=\(.code) \(.message)"' <<<"$out" >&2
+    return 1
+  fi
+  if [[ "$R2_JSON" -eq 1 ]]; then
+    jq -c '.result // {}' <<<"$out"
+    return 0
+  fi
+  jq -r '(.result // {}) |
+    "Name:         \(.name // "")",
+    "Created:      \(.creation_date // "")",
+    "Location:     \(.location // "")",
+    "Jurisdiction: \(.jurisdiction // "default")",
+    "StorageClass: \(.storage_class // "")"' <<<"$out"
+}
+
+r2_objects() {
+  local bucket="" prefix="" cursor="" start_after="" limit=20
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --prefix) [[ $# -ge 2 ]] || { echo "--prefix requires a value" >&2; return 1; }; prefix="$2"; shift 2 ;;
+      --cursor) [[ $# -ge 2 ]] || { echo "--cursor requires a value" >&2; return 1; }; cursor="$2"; shift 2 ;;
+      --start-after) [[ $# -ge 2 ]] || { echo "--start-after requires a value" >&2; return 1; }; start_after="$2"; shift 2 ;;
+      --limit) [[ $# -ge 2 ]] || { echo "--limit requires a value" >&2; return 1; }
+               [[ "$2" =~ ^[0-9]+$ ]] && [[ "$2" -ge 1 && "$2" -le 1000 ]] \
+                 || { echo "--limit must be 1-1000 (R2 per_page)" >&2; return 1; }
+               limit="$2"; shift 2 ;;
+      *) [[ -n "$bucket" ]] && { echo "unknown r2 objects option: $1" >&2; return 1; }; bucket="$1"; shift ;;
+    esac
+  done
+  [[ -n "$bucket" ]] || { echo "usage: cft r2 objects BUCKET [--prefix P] [--limit N] [--cursor C]" >&2; return 1; }
+
+  local acct path out
+  acct="$(cf_account_id)" || return 1
+  path="accounts/$acct/r2/buckets/$(cf_urlencode "$bucket")/objects?per_page=$limit"
+  [[ -n "$prefix" ]] && path+="&prefix=$(cf_urlencode "$prefix")"
+  [[ -n "$cursor" ]] && path+="&cursor=$(cf_urlencode "$cursor")"
+  [[ -n "$start_after" ]] && path+="&start_after=$(cf_urlencode "$start_after")"
+
+  cf_rest_dry_run GET "$path"
+  out="$(cf_rest_get "$path")" || return 1
+  if [[ "$(jq -r 'if .success == false then "false" else "true" end' <<<"$out")" == "false" ]]; then
+    echo "api error:" >&2
+    jq -r '.errors[]? | "  code=\(.code) \(.message)"' <<<"$out" >&2
+    return 1
+  fi
+
+  if [[ "$R2_JSON" -eq 1 ]]; then
+    # pagination を辿れるように envelope (result / result_info) をそのまま返す
+    jq -c '{result: (.result // []), result_info: (.result_info // {})}' <<<"$out" | jq .
+    r2_cursor_hint "$out"
+    return 0
+  fi
+
+  local rows
+  rows="$(jq -c '.result // []' <<<"$out")"
+  if [[ "$(jq 'length' <<<"$rows")" -eq 0 ]]; then
+    echo "no objects (query succeeded; 0 records)" >&2
+    r2_cursor_hint "$out"
+    return 0
+  fi
+  if [[ "$R2_CSV" -eq 1 ]]; then
+    printf '%s\n' "$rows" | jq -r '.[] | [.key, ((.size // 0) | tostring), (.last_modified // ""),
+      (.storage_class // ""), (.http_metadata.contentType // ""), (.http_metadata.contentEncoding // "")] | @csv'
+    r2_cursor_hint "$out"
+    return 0
+  fi
+  echo -e "Key\tSize\tModified\tStorage\tContentType\tEncoding"
+  printf '%s\n' "$rows" | jq -r '.[] | [.key, ((.size // 0) | tostring), (.last_modified // ""),
+    (.storage_class // ""), (.http_metadata.contentType // ""), (.http_metadata.contentEncoding // "")] | @tsv' \
+    | cf_jst_times | cf_table
+  r2_cursor_hint "$out"
+}
+
+# r2_cursor_hint <envelope> : 続きがある場合は次ページの cursor を stderr に案内する。
+r2_cursor_hint() {
+  local info
+  info="$(jq -c '.result_info // {}' <<<"$1")"
+  if [[ "$(jq -r '.is_truncated // false' <<<"$info")" == "true" ]]; then
+    echo "next_cursor: $(jq -r '.cursor // ""' <<<"$info")" >&2
+    echo "# 次のページ: cft r2 objects BUCKET --cursor '<next_cursor>'" >&2
+  fi
+}
+
+usage() {
+  cat <<EOF
+usage: cft r2 <command>
+
+Cloudflare R2 の調査（読み取り専用。object の中身は取得しない）。
+
+commands:
+  buckets                   バケット一覧 (name, created, location, jurisdiction, storage class)
+                            (GET accounts/\$ACCOUNT_ID/r2/buckets)
+                            options: --json / --csv
+
+  bucket NAME               バケット詳細
+                            (GET accounts/\$ACCOUNT_ID/r2/buckets/{name})
+                            options: --json
+
+  objects BUCKET            object 一覧 (key, size, modified, storage class, content-type)
+                            (GET accounts/\$ACCOUNT_ID/r2/buckets/{name}/objects)
+                            options:
+                              --prefix P        key の prefix で絞り込み
+                              --limit N         1 ページの件数 (1-1000、既定 20)
+                              --cursor C        前ページの result_info.cursor
+                              --start-after K   K より後の key から取得
+                              --json            result / result_info を JSON で出力
+                              --csv             CSV で出力
+                            続きがある場合は next_cursor を stderr に表示する
+                            (--json は envelope を返すため result_info.cursor を参照)
+
+common options:
+  --debug                   実行予定の API 呼び出しのみ表示（実行しない）
+
+notes:
+  - object の読み書き・削除は R2 の S3 API または Worker の R2 binding を使う
+  - 本コマンドは Logpush が R2 に置いたログの棚卸し (key / 日付 / サイズ) を想定する
+
+examples:
+  cft r2 buckets
+  cft r2 bucket tls-dni-logs
+  cft r2 objects tls-dni-logs --prefix 20261202/ --limit 50
+  cft r2 objects tls-dni-logs --cursor '<result_info.cursor>'
+EOF
+}
+
+_args=()
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --json) R2_JSON=1; shift ;;
+    --csv)  R2_CSV=1; shift ;;
+    *) _args+=("$1"); shift ;;
+  esac
+done
+set -- "${_args[@]+"${_args[@]}"}"
+
+case "$cmd" in
+  buckets|ls|list)
+    r2_buckets "$@"
+    ;;
+  bucket|show|get)
+    r2_bucket "$@"
+    ;;
+  objects|object-list)
+    r2_objects "$@"
+    ;;
+  help|-h|--help|"")
+    usage
+    ;;
+  *)
+    echo "unknown r2 command: $cmd" >&2
+    usage >&2
+    exit 1
+    ;;
+esac

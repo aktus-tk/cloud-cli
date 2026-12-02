@@ -1,0 +1,29 @@
+{
+  "data": {
+    "viewer": {
+      "accounts": [
+        {
+          "workersInvocationsAdaptive": [
+            {
+              "sum": { "requests": 10, "errors": 1, "subrequests": 20 },
+              "dimensions": {
+                "datetime": "2026-12-02T00:00:00Z",
+                "scriptName": "tls-dni-worker",
+                "status": "success"
+              }
+            },
+            {
+              "sum": { "requests": 5, "errors": 2, "subrequests": 8 },
+              "dimensions": {
+                "datetime": "2026-12-02T01:00:00Z",
+                "scriptName": "tls-dni-worker",
+                "status": "exception"
+              }
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "errors": null
+}

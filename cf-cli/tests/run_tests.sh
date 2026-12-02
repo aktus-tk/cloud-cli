@@ -155,7 +155,8 @@ out=$(run gateway logs http --json)
 check "gateway logs json"     'grok.com/api' "$out"
 
 out=$(CLOUD_CLI_CF_BIN=cf CLOUD_CLI_CURL="$STUB_DIR/curl" CLOUDFLARE_API_TOKEN=test-token PATH="$STUB_DIR:$PATH" CLOUD_CLI_DEBUG=1 "$ROOT/bin/cft" gateway logs http --action block 2>&1 || true)
-check "gateway logs debug"    "POST /graphql gatewayL7RequestsAdaptiveGroups" "$out"
+check "gateway logs debug"    "POST https://api.cloudflare.com/client/v4/graphql" "$out"
+check "gateway logs debug body" "gatewayL7RequestsAdaptiveGroups" "$out"
 
 # gateway sessions (cft logs sessions に委譲)
 out=$(run gateway sessions --close-reason CLIENT_TLS_ERROR)
@@ -188,6 +189,9 @@ check "application list row"  "redmine" "$out"
 out=$(run application logs)
 check "application logs header" $'Time\tUser\tApp\tAction\tAllowed\tIP' "$out"
 check "application logs row"  "redmine" "$out"
+out=$(CLOUD_CLI_CURL="$STUB_DIR/curl" CLOUDFLARE_API_TOKEN=test-token CLOUDFLARE_ACCOUNT_ID=acct-1 \
+  CLOUD_CLI_DEBUG=1 PATH="$STUB_DIR:$PATH" "$ROOT/bin/cft" application logs 2>&1)
+check "application logs debug" "GET https://api.cloudflare.com/client/v4/accounts/acct-1/access/logs/access_requests?limit=50" "$out"
 
 # device list
 out=$(run device list)
@@ -437,7 +441,7 @@ check "d1 query write ok" "ok (changes: 3)" "$out"
 # --debug: dry-run (実 API を呼ばない)
 out=$(CLOUD_CLI_CURL="$STUB_DIR/curl" CLOUDFLARE_API_TOKEN=test-token PATH="$STUB_DIR:$PATH" \
   CLOUD_CLI_DEBUG=1 CFT_CACHE_DIR="$PWD/tmp-cache" "$ROOT/bin/cft" d1 query logs-db "SELECT 1" 2>&1)
-check "d1 debug dry-run" "POST /" "$out"
+check "d1 debug dry-run" "POST https://api.cloudflare.com/client/v4/accounts/acct-1/d1/database/" "$out"
 if [[ "$out" == *"sess-1"* ]]; then
   fail=$((fail+1)); echo "FAIL: d1 --debug should not execute query"
 else
@@ -570,8 +574,7 @@ run_dbg() {
 # 末尾指定: cft logs datasets show gateway_dns --debug
 run_dbg logs datasets show gateway_dns --debug
 check "debug trailing stderr"   "GET https://api.cloudflare.com/client/v4/accounts/acct-1/logs/explorer/datasets" "$DBG_STDERR"
-check "debug trailing sql url"  "(show gateway_dns" "$DBG_STDERR"
-check "debug trailing sql body" "show gateway_dns" "$DBG_STDERR"
+check "debug trailing available" "GET https://api.cloudflare.com/client/v4/accounts/acct-1/logs/explorer/datasets/available" "$DBG_STDERR"
 if [[ -z "$DBG_STDOUT" ]]; then
   pass=$((pass+1)); echo "ok: debug keeps stdout clean"
 else
@@ -609,7 +612,7 @@ check "debug api method"        "POST https://api.cloudflare.com/client/v4/accou
 
 # debug では stub に到達しない (実行しない)
 run_dbg --debug d1 query logs-db "SELECT count(*) FROM gateway_sessions"
-check "debug d1 dry-run"        "POST /" "$DBG_STDERR"
+check "debug d1 dry-run"        "POST https://api.cloudflare.com/client/v4/accounts/acct-1/d1/database/" "$DBG_STDERR"
 [[ -z "$DBG_STDOUT" ]] && { pass=$((pass+1)); echo "ok: d1 debug stdout clean"; } \
   || { fail=$((fail+1)); echo "FAIL: d1 debug polluted stdout"; }
 
@@ -702,16 +705,198 @@ out=$(CLOUDFLARE_ACCOUNT_ID=not-hex-id run whoami)
 check "whoami bad id warning"   "Account ID 形式が不正" "$out"
 
 # legacy API key (token 無し + key/email): verify 非対応を明示
-out=$( ( set +e; export CLOUD_CLI_CURL="$STUB_DIR/curl" CLOUDFLARE_API_KEY=k CLOUDFLARE_EMAIL=e@x; \
+# 親シェルの CLOUDFLARE_API_TOKEN を引き継ぐと API token 経路になるため、明示的に unset する
+out=$( ( set +e; unset CLOUDFLARE_API_TOKEN CLOUDFLARE_ACCOUNT_ID; \
+    export CLOUD_CLI_CURL="$STUB_DIR/curl" CLOUDFLARE_API_KEY=k CLOUDFLARE_EMAIL=e@x; \
     PATH="$STUB_DIR:$PATH" "$ROOT/bin/cft" whoami ) 2>&1 )
 check "whoami legacy method"    "Legacy API key" "$out"
 check "whoami legacy status"    "verify 非対応" "$out"
 
 # token も key も無い場合は cf auth プロファイルに委譲 (stub は未ログインを返す)
-out=$( ( set +e; unset CLOUDFLARE_API_TOKEN CLOUDFLARE_API_KEY CLOUDFLARE_EMAIL; \
+out=$( ( set +e; unset CLOUDFLARE_API_TOKEN CLOUDFLARE_ACCOUNT_ID CLOUDFLARE_API_KEY CLOUDFLARE_EMAIL; \
     PATH="$STUB_DIR:$PATH" "$ROOT/bin/cft" whoami ) 2>&1 || true )
 check "whoami no env delegates to cf profile" "cf auth profile (OAuth)" "$out"
 check "whoami no env profile error"           "Not logged in" "$out"
+
+# debug: cf auth プロファイル委譲時の表示 (cf コマンドを二重に前置しない)
+out=$( ( set +e; unset CLOUDFLARE_API_TOKEN CLOUDFLARE_ACCOUNT_ID CLOUDFLARE_API_KEY CLOUDFLARE_EMAIL; \
+    PATH="$STUB_DIR:$PATH" "$ROOT/bin/cft" --debug whoami ) 2>&1 )
+check "whoami profile debug"   "cf auth whoami" "$out"
+if [[ "$out" == *"cf cf "* ]]; then
+  fail=$((fail+1)); echo "FAIL: whoami profile debug must not double the cf prefix"
+else
+  pass=$((pass+1)); echo "ok: whoami profile debug single cf prefix"
+fi
+
+# ---------------------------------------------------------------------------
+# reuse (Zero Trust Lists / Rules Lists)
+# ---------------------------------------------------------------------------
+out=$(run reuse lists)
+check "reuse lists header"   $'Name\tType' "$out"
+check "reuse lists row"      "tls_dni_dynamic" "$out"
+out=$(run reuse get tls_dni_dynamic)
+check "reuse get id"         "ID:          lst-11111111-1111-1111-1111-111111111111" "$out"
+out=$(run reuse items tls_dni_dynamic)
+check "reuse items value"    "api.example.com" "$out"
+
+# debug: 名前解決 GET は読み取り例外、対象 API は表示のみ
+run_dbg reuse items tls_dni_dynamic --debug
+check "reuse items debug url" "GET https://api.cloudflare.com/client/v4/accounts/acct-1/gateway/lists/lst-11111111-1111-1111-1111-111111111111/items" "$DBG_STDERR"
+[[ -z "$DBG_STDOUT" ]] && { pass=$((pass+1)); echo "ok: reuse items debug stdout clean"; } \
+  || { fail=$((fail+1)); echo "FAIL: reuse items debug polluted stdout"; }
+
+# 変更系: 既定は表示のみ (実行しない)
+out=$(run reuse update tls_dni_dynamic --item a.example.com --item b.example.com)
+check "reuse update dry-run method" "PUT https://api.cloudflare.com/client/v4/accounts/acct-1/gateway/lists/lst-11111111-1111-1111-1111-111111111111" "$out"
+check "reuse update dry-run body"   '"items": [' "$out"
+check "reuse update dry-run notice" "dry-run" "$out"
+if [[ "$out" == *"ok: updated"* ]]; then
+  fail=$((fail+1)); echo "FAIL: reuse update must not PUT without --write"
+else
+  pass=$((pass+1)); echo "ok: reuse update does not execute without --write"
+fi
+
+out=$(run reuse update tls_dni_dynamic --item a.example.com --item b.example.com --write)
+check "reuse update write ok" "ok: updated tls_dni_dynamic (2 items)" "$out"
+
+run_dbg reuse update tls_dni_dynamic --item a.example.com --write --debug
+check "reuse update write debug" "PUT https://api.cloudflare.com/client/v4/accounts/acct-1/gateway/lists/" "$DBG_STDERR"
+[[ "$DBG_STDERR" == *"ok: updated"* ]] && { fail=$((fail+1)); echo "FAIL: reuse update --debug must not execute"; } \
+  || { pass=$((pass+1)); echo "ok: reuse update --debug does not execute"; }
+
+# ---------------------------------------------------------------------------
+# r2
+# ---------------------------------------------------------------------------
+out=$(run r2 buckets)
+check "r2 buckets header" "Name" "$out"
+check "r2 buckets row"    "tls-dni-logs" "$out"
+out=$(run r2 bucket tls-dni-logs)
+check "r2 bucket location" "Location:     APAC" "$out"
+out=$(run r2 objects tls-dni-logs --prefix 20261202/ --limit 2)
+check "r2 objects key"      "20261202/00/abc.json.gz" "$out"
+check "r2 objects cursor"   "next_cursor: cur-next-page" "$out"
+out=$(run r2 objects tls-dni-logs --limit 2 --json)
+check "r2 objects json cursor" '"cursor": "cur-next-page"' "$out"
+out=$(run r2 objects tls-dni-logs --limit 0 || true)
+check "r2 objects limit range" "--limit must be 1-1000" "$out"
+
+run_dbg r2 objects tls-dni-logs --prefix 20261202/ --limit 2 --debug
+check "r2 objects debug url" "GET https://api.cloudflare.com/client/v4/accounts/acct-1/r2/buckets/tls-dni-logs/objects?per_page=2&prefix=20261202%2F" "$DBG_STDERR"
+[[ -z "$DBG_STDOUT" ]] && { pass=$((pass+1)); echo "ok: r2 objects debug stdout clean"; } \
+  || { fail=$((fail+1)); echo "FAIL: r2 objects debug polluted stdout"; }
+
+# ---------------------------------------------------------------------------
+# logpush (destination_conf の R2 認証情報は常にマスク)
+# ---------------------------------------------------------------------------
+out=$(run logpush jobs)
+check "logpush jobs row"    "tls-dni-sessions" "$out"
+if [[ "$out" == *"AKIAEXAMPLEKEY"* || "$out" == *"SECRETEXAMPLEKEY"* ]]; then
+  fail=$((fail+1)); echo "FAIL: logpush jobs leaked R2 credentials"
+else
+  pass=$((pass+1)); echo "ok: logpush jobs masks R2 credentials"
+fi
+out=$(run logpush jobs --dataset gateway_dns)
+check "logpush jobs dataset filter" "tls-dni-dns" "$out"
+out=$(run logpush jobs --dataset nope || true)
+check "logpush jobs unknown dataset" "no logpush job for dataset: nope" "$out"
+out=$(run logpush job 2063950)
+check "logpush job dataset" "Dataset:        zero_trust_network_sessions" "$out"
+if [[ "$out" == *"SECRETEXAMPLEKEY"* ]]; then
+  fail=$((fail+1)); echo "FAIL: logpush job leaked R2 credentials"
+else
+  pass=$((pass+1)); echo "ok: logpush job masks R2 credentials"
+fi
+out=$(run logpush jobs --json)
+if [[ "$out" == *"SECRETEXAMPLEKEY"* ]]; then
+  fail=$((fail+1)); echo "FAIL: logpush jobs --json leaked R2 credentials"
+else
+  pass=$((pass+1)); echo "ok: logpush jobs --json masks R2 credentials"
+fi
+
+run_dbg logpush jobs --debug
+check "logpush debug url" "GET https://api.cloudflare.com/client/v4/accounts/acct-1/logpush/jobs" "$DBG_STDERR"
+[[ -z "$DBG_STDOUT" ]] && { pass=$((pass+1)); echo "ok: logpush debug stdout clean"; } \
+  || { fail=$((fail+1)); echo "FAIL: logpush debug polluted stdout"; }
+
+# ---------------------------------------------------------------------------
+# workers
+# ---------------------------------------------------------------------------
+out=$(run workers list)
+check "workers list header" $'Name\tCreated' "$out"
+check "workers list row"    "tls-dni-worker" "$out"
+out=$(run workers get tls-dni-worker)
+check "workers get compat"  "CompatibilityDate: 2026-11-01" "$out"
+check "workers get d1"      "db111111-1111-1111-1111-111111111111" "$out"
+check "workers get r2"      "tls-dni-logs" "$out"
+if [[ "$out" == *"SHOULD-NOT-BE-DISPLAYED"* ]]; then
+  fail=$((fail+1)); echo "FAIL: workers get displayed secret binding value"
+else
+  pass=$((pass+1)); echo "ok: workers get hides secret binding value"
+fi
+out=$(run workers get tls-dni-worker --json)
+if [[ "$out" == *"SHOULD-NOT-BE-DISPLAYED"* ]]; then
+  fail=$((fail+1)); echo "FAIL: workers get --json displayed secret binding value"
+else
+  pass=$((pass+1)); echo "ok: workers get --json hides secret binding value"
+fi
+out=$(run workers cron tls-dni-worker)
+check "workers cron row" "*/5 * * * *" "$out"
+out=$(run workers deployments tls-dni-worker)
+check "workers deployments row" "ver-2222:100%" "$out"
+out=$(run workers versions tls-dni-worker)
+check "workers versions row" "ver-2222" "$out"
+out=$(run workers logs tls-dni-worker --level error)
+check "workers logs message" "sync failed: d1 timeout" "$out"
+check "workers logs outcome" "exception" "$out"
+out=$(run workers logs tls-dni-worker --json)
+check "workers logs json level" '"level": "error"' "$out"
+out=$(run workers metrics tls-dni-worker --hours 24)
+check "workers metrics script" "tls-dni-worker" "$out"
+check "workers metrics request" "10" "$out"
+
+run_dbg workers logs tls-dni-worker --debug
+check "workers logs debug url" "POST https://api.cloudflare.com/client/v4/accounts/acct-1/workers/observability/telemetry/query" "$DBG_STDERR"
+check "workers logs debug body" '$metadata.service' "$DBG_STDERR"
+[[ -z "$DBG_STDOUT" ]] && { pass=$((pass+1)); echo "ok: workers logs debug stdout clean"; } \
+  || { fail=$((fail+1)); echo "FAIL: workers logs debug polluted stdout"; }
+
+run_dbg workers metrics tls-dni-worker --debug
+check "workers metrics debug url"  "POST https://api.cloudflare.com/client/v4/graphql" "$DBG_STDERR"
+check "workers metrics debug query" "workersInvocationsAdaptive" "$DBG_STDERR"
+[[ -z "$DBG_STDOUT" ]] && { pass=$((pass+1)); echo "ok: workers metrics debug stdout clean"; } \
+  || { fail=$((fail+1)); echo "FAIL: workers metrics debug polluted stdout"; }
+
+# ---------------------------------------------------------------------------
+# cf 委譲コマンドの --debug (cf コマンド自体を再現形として表示する)
+# ---------------------------------------------------------------------------
+for spec in \
+  "tunnel list:cf tunnels list" \
+  "route list:cf network routes cidr list" \
+  "user list:cf zero-trust access users list" \
+  "device list:cf zero-trust devices list" \
+  "application list:cf zero-trust access applications list" \
+  "gateway list:cf zero-trust gateway rules list"; do
+  args=${spec%%:*}; expected=${spec#*:}
+  run_dbg $args --debug
+  check "cf delegation debug: $args" "$expected" "$DBG_STDERR"
+  if [[ -n "$DBG_STDOUT" ]]; then
+    fail=$((fail+1)); echo "FAIL: cf delegation debug polluted stdout ($args)"
+  else
+    pass=$((pass+1)); echo "ok: cf delegation debug stdout clean ($args)"
+  fi
+  if [[ "$DBG_STDERR" == *"/client/v4"* ]]; then
+    fail=$((fail+1)); echo "FAIL: cf delegation debug must not invent a REST URL ($args)"
+  else
+    pass=$((pass+1)); echo "ok: cf delegation debug has no invented REST URL ($args)"
+  fi
+done
+
+# analytics は GraphQL を REST builder で表示する (cf 委譲ではない)
+run_dbg analytics gateway http --hours 1 --debug
+check "analytics debug url"   "POST https://api.cloudflare.com/client/v4/graphql" "$DBG_STDERR"
+check "analytics debug query" "gatewayL7RequestsAdaptiveGroups" "$DBG_STDERR"
+[[ -z "$DBG_STDOUT" ]] && { pass=$((pass+1)); echo "ok: analytics debug stdout clean"; } \
+  || { fail=$((fail+1)); echo "FAIL: analytics debug polluted stdout"; }
 
 # unknown command
 out=$(run tunnel bogus || true)

@@ -599,12 +599,20 @@ tcclit vpc sg show SG_ID_OR_NAME           # 1 つの SG のルール（表形�
 
 ### Cloudflare CLI (`cft`)
 
-公式 `cf` CLI (v1.0.0-rc.4) の薄いラッパー。Cloudflare Tunnel / Zero Trust (Gateway rules, デバイス, ユーザー) の読み取り系調査コマンドを提供する。設定変更は行わない（Terraform 等で管理）。
+Cloudflare API の読み取り調査用 CLI。公式 `cf` CLI (v1.0.0-rc.4) の薄いラッパーに加え、
+Tunnel / Zero Trust (Gateway rules, デバイス, ユーザー) / Log Explorer / D1 / R2 / Logpush /
+Workers の API を短いコマンドで照会する。設定変更は原則行わない（Terraform 等で管理）。
+
+`cft` は Cloudflare API の**実行可能なリファレンス実装**としても位置づける。通常実行で API の
+動作を確認し、同じコマンドの `--debug` で method / 解決済み URL / query / Content-Type / body を
+取得できる。本番コード（Worker / Terraform）は検証済み API または Native Binding を直接使い、
+`cft` への実行時依存を持たない。設計仕様と受入基準は [cf-cli/README.md](cf-cli/README.md) を参照。
 
 `--debug` はグローバルオプションで、コマンドの前後・階層途中のどこに指定しても有効
-（例: `cft logs datasets show gateway_dns --debug`）。実行予定の HTTP method / path / SQL 等
-の診断情報を stderr に出力し、API を実行しない（dry-run）。Authorization 等の秘密情報は
-表示せず、stdout / `--json` の出力を汚染しない。
+（例: `cft logs datasets show gateway_dns --debug`）。実行予定のリクエスト（method / URL / query /
+`Content-Type` / body）を `curl` 形式で stderr に出力し、対象 API を実行しない（dry-run）。
+Account ID やリソース名の解決に必要な読み取りだけは実行し、URL には解決済みの値を表示する。
+Authorization 等の秘密情報は表示せず、stdout / `--json` の出力を汚染しない。
 サブコマンドを持つグループ（`cft logs datasets` 等）は省略時にその階層の help を表示する
 （一覧は明示的に `cft logs datasets list` を実行）。
 
@@ -719,14 +727,73 @@ cft analytics gateway http --action block --hours 48 --limit 100
 
 #### 再利用可能なコンポーネント (`cft reuse`)
 
-Rules Lists（IP / ホストリスト。Gateway・WAF ルールで参照）の調査。REST API 直接照会のため
-`CLOUDFLARE_API_TOKEN` が必要。
+Zero Trust Lists（`cloudflare_zero_trust_list` が管理する reusable components）と
+WAF Rules Lists の調査、Zero Trust List の項目置換。REST API 直接照会のため
+`CLOUDFLARE_API_TOKEN` が必要。既定は Zero Trust Lists（`--type gateway`）。
 
 ```bash
-cft reuse lists                          # リスト一覧 (name, kind, items, id, description)
+cft reuse lists                          # リスト一覧 (name, type, count, id, description)
 cft reuse lists --name tls_dni_dynamic   # リスト名で完全一致フィルタ
-cft reuse lists --json / --csv
+cft reuse lists --type waf               # WAF Rules Lists (GET /rules/lists)
+cft reuse get tls_dni_dynamic            # リスト詳細
+cft reuse items tls_dni_dynamic          # 項目一覧 (value, created_at)
+cft reuse update tls_dni_dynamic --item api.example.com --item cdn.example.com
+                                         # PUT リクエスト表示のみ (項目を全体置換)
+cft reuse update tls_dni_dynamic --item a.example.com --write   # 実際に PUT (不可逆)
+cft reuse get tls_dni_dynamic --debug    # 実行予定リクエストのみ表示
 ```
+
+`update` の body は Worker の `putList` と同じ `{name, description, items:[{value}]}`。
+name / description は現在値を保持する。Worker は D1 の desired state を正本として PUT するため、
+`cft` から `--write` で置換すると Worker の次回 resync で戻る場合がある。
+
+#### R2 (`cft r2`)
+
+R2 バケットと object の棚卸し（読み取り専用。object の中身は取得しない）。
+
+```bash
+cft r2 buckets                                       # バケット一覧
+cft r2 bucket tls-dni-logs                           # バケット詳細
+cft r2 objects tls-dni-logs --prefix 20261202/ --limit 50
+cft r2 objects tls-dni-logs --cursor '<result_info.cursor>'   # 次ページ
+cft r2 objects tls-dni-logs --json                   # result / result_info を JSON で出力
+```
+
+`result_info.is_truncated=true` の場合は `next_cursor` を stderr に表示する。
+object の読み書き・削除は R2 の S3 API または Worker の R2 binding を使う。
+
+#### Logpush (`cft logpush`)
+
+Logpush ジョブの調査（読み取り専用）。
+
+```bash
+cft logpush jobs                                 # ジョブ一覧
+cft logpush jobs --dataset zero_trust_network_sessions   # クライアント側で絞り込み
+cft logpush job 2063950                          # ジョブ詳細
+```
+
+`--dataset` は API が `?dataset=` を解釈しないためクライアント側で絞り込む。
+`destination_conf` に含まれる `access-key-id` / `secret-access-key` は常にマスクする。
+
+#### Workers (`cft workers`)
+
+Worker の設定・cron・デプロイ履歴・実行ログ・呼び出し集計の調査（読み取り専用）。
+
+```bash
+cft workers list                              # script 一覧
+cft workers get tls-dni-worker                # 設定と bindings (D1 / R2 / KV / secret)
+cft workers cron tls-dni-worker               # Cron Trigger
+cft workers deployments tls-dni-worker        # デプロイ履歴
+cft workers versions tls-dni-worker           # version 一覧
+cft workers logs tls-dni-worker --hours 6 --level error   # Observability telemetry
+cft workers metrics tls-dni-worker --hours 24             # GraphQL workersInvocationsAdaptive
+```
+
+`workers get` は `secret_text` binding の値を表示しない（`--json` も同様）。
+`workers logs` は console ログ等の実行イベントを照会し、`workers metrics` は
+リクエスト数 / エラー数 / subrequest 数を集計する。必要権限:
+Workers Scripts Read / Workers Observability Read / Account Analytics Read。
+デプロイ・bindings・cron の変更は Terraform または `wrangler` で行う。
 
 #### D1 (`cft d1`)
 

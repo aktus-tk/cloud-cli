@@ -67,7 +67,7 @@ rest_code() {
 
 # cf auth プロファイル (OAuth) 側の表示。REST API token とは別経路。
 whoami_cf_profile() {
-  cf_debug_exit "cf auth whoami (cf auth プロファイル)"
+  cf_debug_exit "auth whoami (cf auth プロファイル)"
   local json
   json="$("$CF_BIN" auth whoami)" || return 1
   if [[ "$LE_JSON" == 1 ]]; then
@@ -113,7 +113,6 @@ whoami_rest() {
 
   # GET /accounts : Account 名取得 + env 値との不一致チェック
   local accounts_json accounts_err_code="" accounts_list
-  cf_debug_exit "GET $(cf_api_base)/accounts"
   accounts_json="$(cf_rest_get "accounts")" || accounts_json='{"success":false}'
   if [[ "$(jq -r 'if .success == false then "false" else "true" end' <<<"$accounts_json")" == "false" ]]; then
     accounts_err_code="$(rest_code "$accounts_json")"
@@ -146,7 +145,6 @@ whoami_rest() {
   # Token verify (account → user の順に試行。公式仕様: 種別ごとに endpoint が異なる)
   local av_json="" uv_json="" av_err="" uv_err="" av_code="" uv_code=""
   if [[ "$auth_method" == "API token" && -n "$acct_id" ]]; then
-    cf_debug_exit "GET $(cf_api_base)/accounts/$acct_id/tokens/verify"
     av_json="$(cf_rest_get "accounts/$acct_id/tokens/verify")" || av_json='{"success":false}'
     av_err="$(rest_errors "$av_json" | head -1)"
     av_code="$(rest_code "$av_json")"
@@ -155,7 +153,6 @@ whoami_rest() {
       token_id="$(jq -r '.result.id // "-"' <<<"$av_json")"
       token_status="$(jq -r '.result.status // "unknown"' <<<"$av_json")"
     else
-      cf_debug_exit "GET $(cf_api_base)/user/tokens/verify"
       uv_json="$(cf_rest_get "user/tokens/verify")" || uv_json='{"success":false}'
       uv_err="$(rest_errors "$uv_json" | head -1)"
       uv_code="$(rest_code "$uv_json")"
@@ -187,7 +184,6 @@ whoami_rest() {
 
   # 認証主体 (user 情報は user token でしか取得できない。権限不足は無効と区別)
   if [[ "$token_kind" == "user" ]]; then
-    cf_debug_exit "GET $(cf_api_base)/user"
     local user_json
     user_json="$(cf_rest_get "user")" || user_json='{"success":false}'
     if [[ "$(jq -r 'if .success == false then "false" else "true" end' <<<"$user_json")" == "true" ]]; then
@@ -238,16 +234,28 @@ whoami_rest() {
   exit 0
 }
 
-# --debug: dry-run。whoami が呼び出す予定のエンドポイント一覧を表示して終了する。
-# (cf_debug_exit は最初の呼び出しで exit するため、一覧を 1 メッセージにまとめる)
+# --debug: dry-run。whoami が呼び出す予定のエンドポイントを、通常実行と同じ
+# request builder (cf_req_build / cf_req_print) で stderr に表示して終了する。
 whoami_debug_exit() {
+  [[ "${CLOUD_CLI_DEBUG:-0}" == "1" ]] || return 0
   local acct  # whoami と同じ解決順 (env → GET /accounts)。解決不可はプレースホルダ
   acct="$(cf_debug_acct)"
-  cf_debug_exit "whoami が呼び出す予定の API (秘密情報は表示しない):
-  GET  $(cf_api_base)/accounts                      Account 解決 / Account Name
-  GET  $(cf_api_base)/accounts/$acct/tokens/verify  account token 検証
-  GET  $(cf_api_base)/user/tokens/verify            user token 検証 (account verify 失敗時のみ)
-  GET  $(cf_api_base)/user                          認証主体 (user token 検証成功時のみ)"
+  {
+    echo "# whoami が呼び出す予定の API (秘密情報は表示しない)"
+    echo "# GET /accounts : Account 解決 / Account Name"
+  } >&2
+  cf_req_build GET "accounts"
+  cf_req_print
+  echo "# account token 検証" >&2
+  cf_req_build GET "accounts/$acct/tokens/verify"
+  cf_req_print
+  echo "# user token 検証 (account verify 失敗時のみ)" >&2
+  cf_req_build GET "user/tokens/verify"
+  cf_req_print
+  echo "# 認証主体 (user token 検証成功時のみ)" >&2
+  cf_req_build GET "user"
+  cf_req_print
+  exit 0
 }
 
 if [[ -n "${CLOUDFLARE_API_TOKEN:-}" || ( -n "${CLOUDFLARE_API_KEY:-}" && -n "${CLOUDFLARE_EMAIL:-}" ) ]]; then

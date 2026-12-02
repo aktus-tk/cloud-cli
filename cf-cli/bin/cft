@@ -51,12 +51,15 @@ if [[ -z "$CMD" ]]; then
   device            Zero Trust 登録デバイスの調査
   gateway           Zero Trust Gateway ルールの調査
   logs              Log Explorer (SQL) ログ照会 (datasets/query/gateway/sessions/access/device/warp/dex/audit)
+  logpush           Logpush ジョブの調査 (jobs/job。destination の認証情報はマスク)
   d1                Cloudflare D1 の調査 (list/info/tables/schema/query。書き込みは --write 必須)
+  r2                Cloudflare R2 の調査 (buckets/bucket/objects。読み取り専用)
+  workers           Workers の調査 (list/get/cron/deployments/versions/logs/metrics)
   analytics         GraphQL Analytics 集計 (gateway dns/http/network)
   route             Tunnel routes（プライベートネットワーク経路）の調査
   tunnel            Cloudflare Tunnel の調査
   user              Zero Trust (Access) ユーザーの調査
-  reuse             再利用可能なコンポーネント (Rules Lists) の調査
+  reuse             再利用可能なリストの調査 (Zero Trust Lists / Rules Lists。update は --write 必須)
   tokens            API Token の棚卸し (list/get。読み取り専用)
   whoami            現在の認証コンテキストと接続先 Account の確認 (読み取り専用)
   api [-X M] PATH   Cloudflare REST API を直接呼び出す（GET 既定、--body / --type 可）

@@ -1,0 +1,10 @@
+{
+  "result": {
+    "name": "tls-dni-logs",
+    "creation_date": "2026-11-01T00:00:00.000Z",
+    "location": "APAC",
+    "jurisdiction": "default",
+    "storage_class": "Standard"
+  },
+  "success": true
+}

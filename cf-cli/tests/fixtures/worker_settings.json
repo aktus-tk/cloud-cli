@@ -1,0 +1,33 @@
+{
+  "result": {
+    "compatibility_date": "2026-11-01",
+    "compatibility_flags": ["nodejs_compat"],
+    "usage_model": "standard",
+    "placement": { "mode": "smart" },
+    "logpush": false,
+    "tail_consumers": [],
+    "bindings": [
+      {
+        "name": "DB",
+        "type": "d1",
+        "database_id": "db111111-1111-1111-1111-111111111111"
+      },
+      {
+        "name": "LOGS",
+        "type": "r2_bucket",
+        "bucket_name": "tls-dni-logs"
+      },
+      {
+        "name": "CACHE",
+        "type": "kv_namespace",
+        "namespace_id": "ns-1111"
+      },
+      {
+        "name": "SLACK_WEBHOOK",
+        "type": "secret_text",
+        "text": "SHOULD-NOT-BE-DISPLAYED"
+      }
+    ]
+  },
+  "success": true
+}
