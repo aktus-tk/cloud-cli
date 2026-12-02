@@ -273,7 +273,7 @@ gateway_sessions_purge() {
     echo "$sql"
     return 0
   fi
-  d1_debug_exit "accounts/{id}/d1/database/$db/query (purge older than ${days}d)"
+  d1_debug_exit "accounts/$(cf_debug_acct)/d1/database/$db/query (purge older than ${days}d)"
   d1_exec "$dbid" "$sql"
 }
 

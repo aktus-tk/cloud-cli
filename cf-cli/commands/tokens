@@ -164,7 +164,7 @@ case "$cmd" in
     elif [[ -n "${CLOUDFLARE_ACCOUNT_ID:-}" ]]; then
       cf_debug_exit "GET $(cf_api_base)/accounts/$CLOUDFLARE_ACCOUNT_ID/tokens"
     else
-      cf_debug_exit "GET $(cf_api_base)/accounts/{account_id}/tokens (未設定時は CLOUDFLARE_ACCOUNT_ID から自動解決)"
+      cf_debug_exit "GET $(cf_api_base)/accounts/$(cf_debug_acct)/tokens (未設定時は GET /accounts で自動解決)"
     fi
     if [[ "$LE_JSON" == 1 ]]; then
       rows="$(tokens_list_json "$scope")"

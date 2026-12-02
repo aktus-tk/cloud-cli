@@ -569,7 +569,7 @@ run_dbg() {
 
 # 末尾指定: cft logs datasets show gateway_dns --debug
 run_dbg logs datasets show gateway_dns --debug
-check "debug trailing stderr"   "GET /accounts/{account_id}/logs/explorer/datasets" "$DBG_STDERR"
+check "debug trailing stderr"   "GET https://api.cloudflare.com/client/v4/accounts/acct-1/logs/explorer/datasets" "$DBG_STDERR"
 check "debug trailing sql url"  "(show gateway_dns" "$DBG_STDERR"
 check "debug trailing sql body" "show gateway_dns" "$DBG_STDERR"
 if [[ -z "$DBG_STDOUT" ]]; then
@@ -583,9 +583,15 @@ else
   pass=$((pass+1)); echo "ok: debug masks token value"
 fi
 
+# env 未設定時は GET /accounts で解決した実 ID を debug 表示に使う (whoami と同一解決)
+so=$( ( set +e; export CLOUD_CLI_CURL="$STUB_DIR/curl" CLOUDFLARE_API_TOKEN=test-token \
+    CFT_CACHE_DIR="$PWD/tmp-cache"; unset CLOUDFLARE_ACCOUNT_ID; \
+    PATH="$STUB_DIR:$PATH" "$ROOT/bin/cft" logs datasets list --debug ) 2>&1 1>/dev/null )
+check "debug resolves account id" "/accounts/acct-1/logs/explorer/datasets" "$so"
+
 # 先頭指定: cft --debug logs datasets show gateway_dns
 run_dbg --debug logs datasets show gateway_dns
-check "debug leading stderr"    "GET /accounts/{account_id}/logs/explorer/datasets" "$DBG_STDERR"
+check "debug leading stderr"    "GET https://api.cloudflare.com/client/v4/accounts/acct-1/logs/explorer/datasets" "$DBG_STDERR"
 [[ -z "$DBG_STDOUT" ]] && { pass=$((pass+1)); echo "ok: debug leading stdout clean"; } \
   || { fail=$((fail+1)); echo "FAIL: debug leading polluted stdout"; }
 

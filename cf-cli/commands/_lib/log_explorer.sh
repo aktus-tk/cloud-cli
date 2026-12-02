@@ -244,9 +244,10 @@ le_debug_sql() {
   if [[ "${CLOUD_CLI_DEBUG:-0}" != "1" ]]; then
     return 0
   fi
-  # debug 時は API 呼び出しを一切行わない。アカウント ID は環境変数があれば
-  # 表示し、無ければプレースホルダ（cf_account_id は実 API 呼び出しを伴うため使わない）。
-  local acct="${CLOUDFLARE_ACCOUNT_ID:-{account_id}}"
+  # debug 時は照会対象の API を実行しない。Account ID は表示用に解決する
+  # (env があればそれを使い、無ければ GET /accounts を読み取り 1 回のみ)。
+  local acct
+  acct="$(cf_debug_acct)"
   cat >&2 <<EOF
 POST $(cf_api_base)/accounts/$acct/logs/explorer/query/sql
 curl -sS -X POST \\

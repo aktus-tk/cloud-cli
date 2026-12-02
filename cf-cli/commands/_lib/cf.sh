@@ -126,6 +126,19 @@ cf_account_id() {
   cf_rest_get "accounts" | jq -r '.result[0].id // empty'
 }
 
+# cf_debug_acct : --debug 表示用に実際の Account ID を返す。
+# CLOUDFLARE_ACCOUNT_ID があればそれを使い、無ければ GET /accounts (読み取り専用 1 回)
+# で解決する。解決できない場合はプレースホルダ。debug でも whoami と同じ実値を表示する。
+cf_debug_acct() {
+  local id
+  id="$(cf_account_id 2>/dev/null || true)"
+  if [[ -n "$id" ]]; then
+    printf '%s' "$id"
+  else
+    printf '%s' '{account_id}'
+  fi
+}
+
 # cf_graphql <query> : GraphQL Analytics API を呼び JSON を stdout へ返す。
 # API token に Analytics 権限 (Account Analytics Read) が必要。
 cf_graphql() {

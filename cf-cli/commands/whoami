@@ -241,7 +241,8 @@ whoami_rest() {
 # --debug: dry-run。whoami が呼び出す予定のエンドポイント一覧を表示して終了する。
 # (cf_debug_exit は最初の呼び出しで exit するため、一覧を 1 メッセージにまとめる)
 whoami_debug_exit() {
-  local acct="${CLOUDFLARE_ACCOUNT_ID:-{account_id}}"
+  local acct  # whoami と同じ解決順 (env → GET /accounts)。解決不可はプレースホルダ
+  acct="$(cf_debug_acct)"
   cf_debug_exit "whoami が呼び出す予定の API (秘密情報は表示しない):
   GET  $(cf_api_base)/accounts                      Account 解決 / Account Name
   GET  $(cf_api_base)/accounts/$acct/tokens/verify  account token 検証
