@@ -505,6 +505,54 @@ check "tls db json" '"tls_errors": 4' "$out"
 out=$(run gateway tls-errors)
 check "tls legacy delegate" "cft logs sessions --tls-errors" "$out"
 
+# ---------------------------------------------------------------------------
+# tokens (API Token 棚卸し・参照系のみ)
+# ---------------------------------------------------------------------------
+
+out=$(run tokens list)
+check "tokens list header"  $'Name\tID\tStatus\tPermissions\tLastUsed\tCreated\tExpires' "$out"
+check "tokens list row"     "zt-readonly" "$out"
+check "tokens list status"  "expired" "$out"
+check "tokens list perm"    "Account Analytics Read" "$out"
+check "tokens list no-exp"  "-" "$out"
+if [[ "$out" == *"value"* || "$out" == *"Bearer"* ]]; then
+  fail=$((fail+1)); echo "FAIL: tokens list must not contain secret values"
+else
+  pass=$((pass+1)); echo "ok: tokens list has no secret"
+fi
+
+out=$(run tokens get tok-aaaa-1111)
+check "tokens get name"     "Name:        zt-readonly" "$out"
+check "tokens get status"   "Status:      active" "$out"
+check "tokens get perm"     "Zone Read [com.cloudflare.api.account.zone]" "$out"
+
+out=$(run tokens get no-such-token || true)
+check "tokens get notfound" "could not find token" "$out"
+
+out=$(run tokens list --user)
+check "tokens user row"     "user-token" "$out"
+check "tokens user perm"    "Account Read" "$out"
+
+out=$(run tokens list --json)
+check "tokens list json"    '"zt-readonly"' "$out"
+check "tokens list json2"   '"last_used_on": "2026-11-30T10:00:00Z"' "$out"
+
+out=$(run tokens list --csv)
+check "tokens list csv"     '"tok-bbbb-2222"' "$out"
+
+# --debug: dry-run (実行しない)
+out=$(CLOUD_CLI_CURL="$STUB_DIR/curl" CLOUDFLARE_API_TOKEN=test-token CLOUDFLARE_ACCOUNT_ID=acct-1 \
+  CLOUD_CLI_DEBUG=1 "$ROOT/bin/cft" tokens list)
+check "tokens list debug"   "/accounts/acct-1/tokens" "$out"
+
+# unknown command
+out=$(run tokens bogus || true)
+check "tokens unknown"      "unknown tokens command: bogus" "$out"
+
+# missing get arg
+out=$(run tokens get || true)
+check "tokens get no id"    "token-id required" "$out"
+
 # unknown command
 out=$(run tunnel bogus || true)
 check "unknown subcommand"   "unknown tunnel command: bogus" "$out"

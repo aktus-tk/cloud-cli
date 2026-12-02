@@ -784,6 +784,25 @@ cft gateway sessions purge --database logs-db --older-than-days 90 --write  # �
 - Log Explorer SQL API にカーソル pagination は無い (LIMIT のみ)。
   取得件数が `--limit` ちょうどの場合は残りがある可能性があるため、
   export / import は stderr に警告を出す。import は再度実行すれば watermark から続きを取得できる
+#### API Token 棚卸し (`cft tokens`)
+
+Cloudflare API Token の一覧・詳細照会（読み取り専用。作成・更新・削除・ロールアウトは行わない）。
+REST API 直接照会のため `CLOUDFLARE_API_TOKEN` が必要。表形式は
+Name / ID / Status / Permissions / LastUsed / Created / Expires（API が返さない項目は `-`）。
+秘密値 (token value) は API 応答自体に含まれず、本コマンドでも出力しない。
+
+```bash
+cft tokens list                 # アカウントスコープのトークン一覧 (GET /accounts/{account_id}/tokens)
+cft tokens list --csv
+cft tokens get <token-id>       # 詳細 (Permissions の scopes / Policies 含む)
+cft tokens list --user          # ユーザートークン (GET /user/tokens。User API Tokens Read 権限が必要)
+cft tokens list --json
+```
+
+アカウントスコープの照会には token に API Tokens Read 権限が必要。`--user` は
+アカウントスコープの API token では権限不足 (API エラー) になる場合がある
+（その場合はエラーメッセージを表示する）。権限不足 / 空結果は区別して表示する。
+
 #### その他
 
 ```bash

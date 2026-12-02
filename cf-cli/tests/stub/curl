@@ -41,6 +41,28 @@ case "$url" in
   */graphql)
     cat "$(dirname "$0")/../fixtures/graphql_gateway.json"
     ;;
+  */user/tokens?page=*)
+    cat "$(dirname "$0")/../fixtures/user_tokens.json"
+    ;;
+  */tokens?page=*)
+    cat "$(dirname "$0")/../fixtures/account_tokens.json"
+    ;;
+  */user/tokens/*)
+    jq '{result: (.result // [] | .[0]), success: true}' \
+      < "$(dirname "$0")/../fixtures/user_tokens.json"
+    ;;
+  */tokens/*)
+    # token-id が URL に含まれる場合は 1 件のみ返す（get の detail 用）。
+    # 一致しない ID は API と同じ形式の not found を返す。
+    tid="${url##*/tokens/}"
+    if jq -e --arg id "$tid" '.result[] | select(.id == $id)' \
+        < "$(dirname "$0")/../fixtures/account_tokens.json" >/dev/null; then
+      jq --arg id "$tid" '{result: (.result[] | select(.id == $id)), success: true}' \
+        < "$(dirname "$0")/../fixtures/account_tokens.json"
+    else
+      printf '{"success": false, "errors": [{"code": 10000, "message": "could not find token %s"}]}' "$tid"
+    fi
+    ;;
   */logs/explorer/datasets/available)
     cat "$(dirname "$0")/../fixtures/logs_explorer_available.json"
     ;;

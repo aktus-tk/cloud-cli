@@ -1,0 +1,18 @@
+{
+  "result": [
+    {
+      "id": "utok-cccc-3333",
+      "name": "user-token",
+      "status": "active",
+      "last_used_on": "2026-11-29T12:00:00Z",
+      "created_on": "2026-02-02T00:00:00Z",
+      "expires_on": null,
+      "permissions": [
+        { "id": "u1", "name": "Account Read", "scopes": ["com.cloudflare.api.account"] }
+      ],
+      "policies": []
+    }
+  ],
+  "result_info": { "page": 1, "per_page": 50, "count": 1, "total_count": 1, "total_pages": 1 },
+  "success": true
+}

@@ -1,0 +1,192 @@
+#!/usr/bin/env bash
+set -e
+
+source "$(dirname "$(readlink -f "$0")")/_lib/cf.sh"
+
+cmd=$1
+shift || true
+
+# REST 応答の成否を確認する。success=false (権限不足 9109 等なら) は stderr に
+# エラー内容を表示して exit 1。REST API は cf auth プロファイルを使えないため
+# CLOUDFLARE_API_TOKEN 必須 (cf_require_token は cf_rest_get 内で確認)。
+cf_rest_check() {
+  local json=$1
+  # jq の `//` は false を falsy 扱いするため == で明示比較する
+  if [[ "$(jq -r 'if .success == false then "false" else "true" end' <<<"$json")" == "false" ]]; then
+    echo "API error:" >&2
+    jq -r '.errors[]? | "  code=\(.code) \(.message)"' <<<"$json" >&2
+    exit 1
+  fi
+}
+
+# 対象スコープの tokens 一覧 JSON (result 配列) を返す。
+# $1 = "account" | "user"
+tokens_list_json() {
+  local scope=$1 page=1 path acct
+  local -a items=()
+  if [[ "$scope" == "user" ]]; then
+    acct=""
+  else
+    acct="$(cf_account_id)"
+  fi
+  while :; do
+    if [[ "$scope" == "user" ]]; then
+      path="user/tokens?page=$page&per_page=50"
+    else
+      path="accounts/$acct/tokens?page=$page&per_page=50"
+    fi
+    local resp
+    resp="$(cf_rest_get "$path")" || exit 1
+    cf_rest_check "$resp"
+    items+=("$(jq -c '.result // []' <<<"$resp")")
+    local pages
+    pages="$(jq -r '.result_info.total_pages // 1' <<<"$resp")"
+    [[ "$page" -ge "$pages" ]] && break
+    page=$((page + 1))
+  done
+  printf '%s\n' "${items[@]:-[]}" | jq -s 'add // []'
+}
+
+# tokens_row : 各行を Name/ID/Status/Permissions/LastUsed/Created/Expires の TSV へ。
+# API が返さない項目は推測せず '-'。
+tokens_row() {
+  jq -r '.[] | [
+    (.name // "-"),
+    (.id // "-"),
+    (.status // "-"),
+    (.permissions // [] | if length > 0 then ([.[].name // empty] | join(",")) else "-" end),
+    (.last_used_on // "-"),
+    (.created_on // "-"),
+    (.expires_on // "-")
+  ] | @tsv'
+}
+
+tokens_list() {
+  local scope=$1
+  local rows
+  rows="$(tokens_list_json "$scope")"
+  local count
+  count="$(jq 'length' <<<"$rows")"
+  if [[ "$count" -eq 0 ]]; then
+    echo "no tokens (query succeeded; 0 records)" >&2
+    return 0
+  fi
+  if [[ "$LE_CSV" == 1 ]]; then
+    printf '%s\n' "$rows" | jq -r --argjson fs '["name","id","status","permissions","last_used_on","created_on","expires_on"]' '
+      .[] | [$fs[] as $f | (if .[$f] == null then "-" else .[$f] end | tostring)] | @csv'
+    return 0
+  fi
+  echo -e "Name\tID\tStatus\tPermissions\tLastUsed\tCreated\tExpires"
+  printf '%s\n' "$rows" | tokens_row | sort | cf_table
+}
+
+tokens_get() {
+  local scope=$1 id=$2 path
+  if [[ "$scope" == "user" ]]; then
+    path="user/tokens/$id"
+  else
+    path="accounts/$(cf_account_id)/tokens/$id"
+  fi
+  local resp
+  resp="$(cf_rest_get "$path")" || exit 1
+  cf_rest_check "$resp"
+  local item
+  item="$(jq -c '.result // {}' <<<"$resp")"
+  if [[ "$LE_JSON" == 1 ]]; then
+    printf '%s\n' "$item" | jq .
+    return 0
+  fi
+  jq -r '
+    "Name:        \(.name // "-")",
+    "ID:          \(.id // "-")",
+    "Status:      \(.status // "-")",
+    "LastUsed:    \(.last_used_on // "-")",
+    "Created:     \(.created_on // "-")",
+    "Expires:     \(.expires_on // "-")",
+    "Permissions:",
+    (if (.permissions // []) | length > 0
+     then .permissions[] | "  \(.name) [\(.scopes // [] | join(","))]"
+     else "  -" end),
+    "Policies:",
+    (if (.policies // []) | length > 0
+     then .policies[] | "  effect=\(.effect) resources=\(.resources // [] | tostring)"
+     else "  -" end)
+  ' <<<"$item"
+}
+
+usage() {
+  cat <<'EOF'
+usage: cft tokens list [--user] [--json|--csv]
+       cft tokens get <token-id> [--user] [--json]
+
+Cloudflare API Token の棚卸し（読み取り専用。作成・更新・削除は行わない）。
+
+既定はアカウントスコープのトークン (GET /accounts/{account_id}/tokens)。
+--user でユーザートークン (GET /user/tokens) を照会する。user スコープは
+API token に User API Tokens Read 権限がない場合 API エラーになる（その場合は
+エラーメッセージを表示する。権限追加・トークン作成は本コマンドでは行わない）。
+
+--json は API 応答の result をそのまま出力する（秘密値 (value) は
+API 応答自体に含まれないため出力されることはない）。
+
+common options:
+  --json           API 応答をそのまま出力
+  --csv            一覧を CSV で出力
+
+examples:
+  cft tokens list
+  cft tokens list --csv
+  cft tokens get <token-id>
+  cft tokens list --user
+EOF
+}
+
+LE_JSON=0
+LE_CSV=0
+scope="account"
+_args=()
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --user) scope="user"; shift ;;
+    --json) LE_JSON=1; shift ;;
+    --csv)  LE_CSV=1; shift ;;
+    -h|--help) usage; exit 0 ;;
+    *) _args+=("$1"); shift ;;
+  esac
+done
+set -- "${_args[@]+"${_args[@]}"}"
+
+case "$cmd" in
+  ls|list)
+    # --debug: dry-run。コマンド置換サブシェルの外で表示する（実行予定のみ）。
+    if [[ "$scope" == "user" ]]; then
+      cf_debug_exit "curl $(cf_api_base)/user/tokens"
+    elif [[ -n "${CLOUDFLARE_ACCOUNT_ID:-}" ]]; then
+      cf_debug_exit "curl $(cf_api_base)/accounts/$CLOUDFLARE_ACCOUNT_ID/tokens"
+    else
+      cf_debug_exit "curl $(cf_api_base)/accounts/{account_id}/tokens (未設定時は CLOUDFLARE_ACCOUNT_ID から自動解決)"
+    fi
+    if [[ "$LE_JSON" == 1 ]]; then
+      rows="$(tokens_list_json "$scope")"
+      jq . <<<"$rows"
+    else
+      tokens_list "$scope"
+    fi
+    ;;
+  get|show)
+    if [[ $# -lt 1 ]]; then
+      echo "cft tokens get: token-id required" >&2
+      usage >&2
+      exit 1
+    fi
+    tokens_get "$scope" "$1"
+    ;;
+  help|-h|--help|"")
+    usage
+    ;;
+  *)
+    echo "unknown tokens command: $cmd" >&2
+    usage >&2
+    exit 1
+    ;;
+esac

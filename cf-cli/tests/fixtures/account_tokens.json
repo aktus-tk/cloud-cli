@@ -1,0 +1,33 @@
+{
+  "result": [
+    {
+      "id": "tok-aaaa-1111",
+      "name": "zt-readonly",
+      "status": "active",
+      "last_used_on": "2026-11-30T10:00:00Z",
+      "created_on": "2026-01-15T03:00:00Z",
+      "expires_on": null,
+      "permissions": [
+        { "id": "c0ac1918", "name": "Zone Read", "scopes": ["com.cloudflare.api.account.zone"] },
+        { "id": "a2f4d2c1", "name": "Account Analytics Read", "scopes": ["com.cloudflare.api.account"] }
+      ],
+      "policies": [
+        { "id": "pol-1", "effect": "allow", "resources": { "com.cloudflare.api.account": "*" } }
+      ]
+    },
+    {
+      "id": "tok-bbbb-2222",
+      "name": "expired-legacy",
+      "status": "expired",
+      "last_used_on": "2026-03-01T00:00:00Z",
+      "created_on": "2025-06-01T00:00:00Z",
+      "expires_on": "2026-06-01T00:00:00Z",
+      "permissions": [
+        { "id": "b0ac1918", "name": "DNS Write", "scopes": ["com.cloudflare.api.account.zone"] }
+      ],
+      "policies": []
+    }
+  ],
+  "result_info": { "page": 1, "per_page": 50, "count": 2, "total_count": 2, "total_pages": 1 },
+  "success": true
+}
