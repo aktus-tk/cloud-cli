@@ -59,6 +59,17 @@ cft（本ディレクトリ）
 - 存在しないコマンド（架空の `cf curl` 等）を表示しない。表示するのは実際に送る
   `curl` と URL のみ。
 
+#### cf CLI 委譲コマンドの扱い
+
+`tunnel` / `route` / `user` / `device` / `application` / `gateway list` は公式 `cf` CLI に
+委譲している。`cf` の内部 REST は非公開で安定しないため、REST を推測して表示しない。
+
+- `--debug` は実際に実行する `cf ...` の引数をそのまま表示する（`cf` コマンド自体が再現形）
+- method / URL / body は表示しない。REST の詳細が必要な場合は `cf` の help を参照する
+- 架空の `cf curl` や、`cf` が内部で呼ぶ URL を推測して表示してはならない
+- REST を直接叩くコマンド（`api` / `reuse` / `r2` / `workers` / `logpush` / `d1` /
+  `analytics`）は、従来どおり curl 形式で method・URL・query・Content-Type・body を表示する
+
 ### 読み取り例外（Account ID・名前解決）
 
 `--debug` でも、リクエストの組み立てに必要な**読み取り専用の解決**だけは実行する。
@@ -139,12 +150,18 @@ cf_graphql_call   … GraphQL も同じ builder を使う
 | Zero Trust List の置換 | `PUT /accounts/{id}/gateway/lists/{id}` | `cft reuse update NAME --item ... [--write]` |
 | D1 の参照・操作 | D1 Native Binding / REST | `cft d1 ...`（Binding と同等の調査・操作） |
 | R2 の棚卸し | R2 Native Binding / REST | `cft r2 buckets|bucket|objects`（中身は取得しない） |
+| R2 object の実体取得 | R2 の S3 API / Worker binding | **対象外**（`cft` では扱わない） |
 | Logpush ジョブ | `GET /accounts/{id}/logpush/jobs` | `cft logpush jobs|job` |
 | Worker 設定・cron・deploy | `GET /accounts/{id}/workers/scripts/...` | `cft workers get|cron|deployments|versions` |
 | Worker 実行ログ | Observability telemetry query | `cft workers logs NAME` |
 | Worker 呼び出し集計 | GraphQL `workersInvocationsAdaptive` | `cft workers metrics NAME` |
 
 Slack API は `cft` の対象外（`slackt` / 各 skill の責務）。
+
+R2 object の実体（gzip 展開後の本文）が必要な場合は、R2 の S3 API
+（`aws s3 --endpoint-url https://<account>.r2.cloudflarestorage.com ...`）または
+Worker の R2 binding を使う。`cft r2` に `get` / `--gunzip` は追加しない
+（R2 の S3 認証情報の取扱いが別問題になるため）。
 
 ## 8. 新規コマンドの受入基準
 
