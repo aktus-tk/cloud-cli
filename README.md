@@ -859,6 +859,8 @@ cft gateway sessions purge --database logs-db --older-than-days 90 --write  # �
 - Log Explorer SQL API にカーソル pagination は無い (LIMIT のみ)。
   取得件数が `--limit` ちょうどの場合は残りがある可能性があるため、
   export / import は stderr に警告を出す。import は再度実行すれば watermark から続きを取得できる
+- `cft gateway tls-errors` (「--db」なし) は従来どおり Log Explorer を直照会する
+
 #### 認証コンテキスト (`cft whoami`)
 
 現在の認証コンテキストと接続先 Account の確認（読み取り専用）。
