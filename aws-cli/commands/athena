@@ -1,0 +1,329 @@
+#!/usr/bin/env bash
+# Athena 参照用サブコマンド（読み取り専用・表示のみ）
+#  - Glue database / table 一覧・詳細
+#  - SELECT / SHOW / DESCRIBE 系クエリのみ実行（INSERT / DDL は拒否）
+#  - 過去のクエリ結果の再表示 / workgroup 一覧
+set -euo pipefail
+
+WORKGROUP="primary"
+QUERY_TIMEOUT=120
+
+sub="${1:-}"
+shift || true
+
+usage() {
+  cat <<'EOF'
+usage: awst athena <command> [args]
+
+Athena / Glue Data Catalog を調べます（読み取り専用・表示のみ）。
+query は SELECT / SHOW / DESCRIBE（および WITH ... SELECT）のみ許可し、
+INSERT / DDL / DML は実行を拒否します。
+
+commands:
+  dbs
+                            Glue database 一覧
+  tables [DB]
+                            テーブル一覧（DB 省略時は default）
+  table show <table> [DB]
+                            テーブル詳細（LOCATION / パーティション / projection / カラム）
+                            （DB 省略時は default）
+  query <sql> [--csv|--json]
+                            SELECT 系クエリを実行して結果を表示
+                            workgroup primary の結果出力先を使用
+                            （workgroup に未設定ならエラー）
+  results <query-id> [--csv|--json]
+                            過去のクエリ結果を再表示
+  wg
+                            workgroup 一覧と primary の結果出力先を表示
+
+options:
+  --csv   query / results の結果を CSV 形式で出力
+  --json  query / results の結果を JSON 形式で出力
+
+examples:
+  awst athena dbs
+  awst athena tables
+  awst athena tables mydb
+  awst athena table show waf_logs_v2
+  awst athena table show mytable mydb
+  awst athena query "SELECT COUNT(*) FROM \"default\".\"waf_logs_v2\""
+  awst athena query "SELECT * FROM \"default\".\"waf_logs_v2\" LIMIT 10" --csv
+  awst athena results 12345678-1234-1234-1234-123456789012
+  awst athena wg
+EOF
+}
+
+# ---------------------------------------------------------------- helpers
+
+# workgroup primary の結果出力先を取得（未設定ならエラー）
+athena_output_location() {
+  local loc
+  loc="$(aws athena get-work-group --work-group "$WORKGROUP" --output json 2>/dev/null \
+    | jq -r '.WorkGroup.Configuration.ResultConfiguration.OutputLocation // empty')" || true
+  if [[ -z "$loc" ]]; then
+    echo "athena query: result output location is not set for workgroup $WORKGROUP" >&2
+    return 1
+  fi
+  echo "$loc"
+}
+
+# クエリ文字列の読み取り専用ガード。
+# 許可: select / show / describe / desc / explain / with ... select
+# 拒否: それ以外の先頭トークン、および文中に更新系キーワード（insert 等）を含むもの
+athena_guard_select_only() {
+  local sql="$1" head body
+  # コメント・セミコロンを除去して正規化
+  body="$(printf '%s\n' "$sql" | sed -e 's/--.*$//' -e 's/;/ /g' | tr -s ' \t\n' ' ')"
+  body="${body# }"
+  [[ -n "$body" ]] || { echo "athena query: empty query" >&2; return 1; }
+
+  head="$(printf '%s' "$body" | cut -d' ' -f1 | tr '[:upper:]' '[:lower:]')"
+  case "$head" in
+    select|show|describe|desc|explain|with) ;;
+    *)
+      echo "athena query: only SELECT / SHOW / DESCRIBE queries are allowed (got: $head)" >&2
+      return 1 ;;
+  esac
+
+  # WITH ... INSERT 等を防ぐため、更新系キーワードが語として含まれていたら拒否
+  local lower w
+  lower="$(printf '%s' "$body" | tr '[:upper:]' '[:lower:]')"
+  for w in insert update delete drop create alter merge msck vacuum unload; do
+    if printf '%s' "$lower" | grep -Eq "(^|[[:space:]])$w([[:space:]]|\\()"; then
+      echo "athena query: write/DDL keyword '$w' is not allowed" >&2
+      return 1
+    fi
+  done
+}
+
+# get-query-results の ResultSet を表示。$1 = JSON, $2 = csv|json|plain
+athena_print_rows() {
+  local out="$1" fmt="$2"
+  case "$fmt" in
+    json) echo "$out" | jq '.ResultSet' ;;
+    csv)  echo "$out" | jq -r '.ResultSet.Rows[]?.Data | map(.VarCharValue // "") | @csv' ;;
+    *)    echo "$out" | jq -r '.ResultSet.Rows[]?.Data | map(.VarCharValue // "") | @tsv' | column -t -s $'\t' ;;
+  esac
+}
+
+# query / results 共通: 結果取得 + 表示（ページング対応）
+# $1 = query-execution-id, $2 = csv|json|plain
+athena_show_results() {
+  local qid="$1" fmt="$2"
+  local token="" resp all
+  all=""
+  while :; do
+    if [[ -z "$token" ]]; then
+      resp="$(aws athena get-query-results --query-execution-id "$qid" --output json)"
+    else
+      resp="$(aws athena get-query-results --query-execution-id "$qid" --next-token "$token" --output json)"
+    fi
+    if [[ -z "$all" ]]; then
+      all="$resp"
+    else
+      # ページ結合: 2 ページ目以降の Rows（ヘッダ重複を避けるため先頭行を除く）を連結
+      all="$(jq -n --argjson a "$all" --argjson b "$resp" \
+        '$a.ResultSet.Rows += ($b.ResultSet.Rows | if ($a.ResultSet.Rows | length) > 0 then .[1:] else . end)')"
+    fi
+    token="$(echo "$resp" | jq -r '.NextToken // empty')"
+    [[ -z "$token" ]] && break
+  done
+  athena_print_rows "$all" "$fmt"
+}
+
+# ---------------------------------------------------------------- subcommands
+
+athena_dbs() {
+  local json
+  json="$(aws glue get-databases --output json)"
+  echo -e "Name\tDescription"
+  echo "$json" | jq -r '.DatabaseList[]? | [.Name, (.Description // "")] | @tsv' | column -t -s $'\t'
+}
+
+athena_tables() {
+  local db="${1:-default}"
+  local json
+  json="$(aws glue get-tables --database-name "$db" --output json)"
+  local n
+  n="$(echo "$json" | jq '.TableList | length')"
+  if [[ "$n" -eq 0 ]]; then
+    echo "(no tables in $db)"
+    return 0
+  fi
+  echo -e "Name\tLocation"
+  echo "$json" | jq -r '.TableList[]? | [.Name, (.StorageDescriptor.Location // "")] | @tsv' | column -t -s $'\t'
+}
+
+athena_table_show() {
+  local table="${1:-}" db="${2:-default}"
+  [[ -n "$table" ]] || { echo "Usage: awst athena table show <table> [DB]" >&2; exit 1; }
+  local json
+  json="$(aws glue get-table --database-name "$db" --name "$table" --output json 2>/dev/null)" || {
+    echo "not found: $db.$table" >&2
+    return 1
+  }
+
+  echo "$json" | jq -r '
+    .Table as $t |
+    "Database: \($t.DatabaseName)",
+    "Name: \($t.Name)",
+    "TableType: \($t.TableType // "-")",
+    (if ($t.Description // "") != "" then "Description: \($t.Description)" else empty end),
+    "CreateTime: \($t.CreateTime // "-")",
+    "UpdateTime: \($t.UpdateTime // "-")",
+    "LOCATION: \($t.StorageDescriptor.Location // "-")",
+    "InputFormat: \($t.StorageDescriptor.InputFormat // "-")",
+    "SerDe: \($t.StorageDescriptor.SerdeInfo.SerializationLibrary // "-")",
+    ""
+  '
+
+  # パーティション
+  local pn
+  pn="$(echo "$json" | jq '.Table.PartitionKeys // [] | length')"
+  if [[ "$pn" -gt 0 ]]; then
+    echo "PartitionKeys ($pn):"
+    echo "$json" | jq -r '.Table.PartitionKeys[] | [.Name, .Type] | @tsv' | column -t -s $'\t'
+  else
+    echo "PartitionKeys: (none)"
+  fi
+  echo ""
+
+  # projection 設定
+  local pe
+  pe="$(echo "$json" | jq -r '.Table.Parameters["projection.enabled"] // "false"')"
+  if [[ "$pe" == "true" ]]; then
+    echo "Projection: enabled"
+    echo "$json" | jq -r '.Table.Parameters | to_entries[] | select(.key | startswith("projection.")) | [.key, .value] | @tsv' | column -t -s $'\t'
+  else
+    echo "Projection: disabled"
+  fi
+  echo ""
+
+  # カラム
+  local cn
+  cn="$(echo "$json" | jq '.Table.StorageDescriptor.Columns // [] | length')"
+  if [[ "$cn" -eq 0 ]]; then
+    echo "Columns: (none)"
+  else
+    echo "Columns ($cn):"
+    echo "$json" | jq -r '.Table.StorageDescriptor.Columns[] | [.Name, .Type, (.Comment // "")] | @tsv' | column -t -s $'\t'
+  fi
+}
+
+athena_query() {
+  local sql="" fmt="plain"
+  local -a rest=()
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --csv) fmt="csv"; shift ;;
+      --json) fmt="json"; shift ;;
+      *) rest+=("$1"); shift ;;
+    esac
+  done
+  sql="${rest[*]:-}"
+  [[ -n "$sql" ]] || { echo "Usage: awst athena query <sql> [--csv|--json]" >&2; exit 1; }
+
+  athena_guard_select_only "$sql"
+
+  local output qid state out_json
+  output="$(athena_output_location)"
+
+  qid="$(aws athena start-query-execution \
+    --query-string "$sql" \
+    --work-group "$WORKGROUP" \
+    --result-configuration "OutputLocation=$output" \
+    --output json | jq -r '.QueryExecutionId')" || {
+    echo "athena query: failed to start query execution" >&2
+    return 1
+  }
+  echo "QueryExecutionId: $qid" >&2
+  echo "OutputLocation:  $output" >&2
+
+  local start now
+  start="$(date +%s)"
+  while :; do
+    out_json="$(aws athena get-query-execution --query-execution-id "$qid" \
+      --cli-read-timeout 10 --output json)"
+    state="$(echo "$out_json" | jq -r '.QueryExecution.Status.State')"
+    case "$state" in
+      SUCCEEDED) break ;;
+      FAILED|CANCELLED)
+        echo "athena query: query $state" >&2
+        echo "$out_json" | jq -r '.QueryExecution.Status.StateChangeReason // "no reason given"' >&2
+        exit 1 ;;
+    esac
+    now="$(date +%s)"
+    if (( now - start > QUERY_TIMEOUT )); then
+      echo "athena query: timed out after ${QUERY_TIMEOUT}s (state: $state, id: $qid)" >&2
+      exit 1
+    fi
+    sleep 2
+  done
+
+  athena_show_results "$qid" "$fmt"
+}
+
+athena_results() {
+  local qid="${1:-}"; shift || true
+  [[ -n "$qid" ]] || { echo "Usage: awst athena results <query-id> [--csv|--json]" >&2; exit 1; }
+  local fmt="plain"
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --csv) fmt="csv"; shift ;;
+      --json) fmt="json"; shift ;;
+      *) echo "athena results: unknown option: $1" >&2; exit 1 ;;
+    esac
+  done
+  athena_show_results "$qid" "$fmt"
+}
+
+athena_wg() {
+  local json loc
+  json="$(aws athena list-work-groups --output json)"
+  echo -e "Name\tState\tDescription"
+  echo "$json" | jq -r '.WorkGroups[]? | [.Name, (.State // ""), (.Description // "")] | @tsv' | column -t -s $'\t'
+  echo ""
+  loc="$(aws athena get-work-group --work-group "$WORKGROUP" --output json \
+    | jq -r '.WorkGroup.Configuration.ResultConfiguration.OutputLocation // "(not set)"')"
+  echo "primary output location: $loc"
+}
+
+# ---------------------------------------------------------------- dispatch
+
+case "$sub" in
+  dbs|databases)
+    athena_dbs
+    ;;
+  tables)
+    athena_tables "$@"
+    ;;
+  table)
+    tc="${1:-}"; shift || true
+    case "$tc" in
+      show)
+        athena_table_show "$@"
+        ;;
+      *)
+        echo "table commands:"
+        echo "  show <table> [DB]   テーブル詳細（LOCATION / パーティション / projection / カラム）"
+        ;;
+    esac
+    ;;
+  query)
+    athena_query "$@"
+    ;;
+  results)
+    athena_results "$@"
+    ;;
+  wg|workgroup|workgroups)
+    athena_wg
+    ;;
+  help|--help|-h|"")
+    usage
+    ;;
+  *)
+    echo "unknown athena command: $sub" >&2
+    usage >&2
+    exit 1
+    ;;
+esac
